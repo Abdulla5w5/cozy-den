@@ -99,6 +99,11 @@ export interface MonthlyAnalytics {
   revenueCents: number;
   /** The part of revenue taken by hand at the counter. */
   counterCents: number;
+  /** What the café kept of table bookings it cancelled (inside revenueCents). */
+  keptCents: number;
+  /** Seats paid for events and the Wanted Board in the month, not in revenueCents. */
+  eventSeatCents: number;
+  wantedSeatCents: number;
   popularGames: { title: string; bookings: number }[];
   peakSlots: { timeSlot: string; bookings: number }[];
   tableUtilization: { label: string; capacity: number; bookings: number }[];
@@ -123,6 +128,40 @@ export async function getMonthlyAnalytics(month: string): Promise<MonthlyAnalyti
         WHERE status NOT IN ('cancelled', 'pending_payment') AND source <> 'event'
           AND booking_date >= $1::date
           AND booking_date < ($1::date + INTERVAL '1 month')`,
+      [start]
+    )
+  ).rows[0];
+
+  // A booking cancelled with a refund recorded: the part the café keeps still
+  // counts. Cancellations with no decision (older ones) count for nothing.
+  const kept = (
+    await query<{ kept: string | null }>(
+      `SELECT COALESCE(SUM(total_cents - refund_due_cents), 0) AS kept
+         FROM bookings
+        WHERE status = 'cancelled' AND refund_due_cents IS NOT NULL AND source <> 'event'
+          AND booking_date >= $1::date
+          AND booking_date < ($1::date + INTERVAL '1 month')`,
+      [start]
+    )
+  ).rows[0];
+
+  // Seats paid for, by the day of the event or session. A cancelled Wanted Board
+  // session is refunded, so it counts for nothing.
+  const eventSeats = (
+    await query<{ cents: string | null }>(
+      `SELECT COALESCE(SUM(r.amount_cents), 0) AS cents
+         FROM event_reservations r JOIN events e ON e.id = r.event_id
+        WHERE r.status IN ('pending', 'attended')
+          AND e.event_date >= $1::date AND e.event_date < ($1::date + INTERVAL '1 month')`,
+      [start]
+    )
+  ).rows[0];
+  const wantedSeats = (
+    await query<{ cents: string | null }>(
+      `SELECT COALESCE(SUM(s.amount_cents), 0) AS cents
+         FROM wanted_post_seats s JOIN wanted_posts p ON p.id = s.post_id
+        WHERE s.payment_state = 'paid' AND p.status <> 'cancelled'
+          AND p.session_date >= $1::date AND p.session_date < ($1::date + INTERVAL '1 month')`,
       [start]
     )
   ).rows[0];
@@ -179,7 +218,10 @@ export async function getMonthlyAnalytics(month: string): Promise<MonthlyAnalyti
     month,
     bookingsCount: parseInt(totals.bookings_count, 10),
     counterCents: parseInt(totals.counter_cents ?? '0', 10),
-    revenueCents: parseInt(totals.revenue_cents ?? '0', 10),
+    revenueCents: parseInt(totals.revenue_cents ?? '0', 10) + parseInt(kept.kept ?? '0', 10),
+    keptCents: parseInt(kept.kept ?? '0', 10),
+    eventSeatCents: parseInt(eventSeats.cents ?? '0', 10),
+    wantedSeatCents: parseInt(wantedSeats.cents ?? '0', 10),
     popularGames: popularGames.map((r) => ({ title: r.title, bookings: parseInt(r.bookings, 10) })),
     peakSlots: peakSlots.map((r) => ({ timeSlot: r.time_slot, bookings: parseInt(r.bookings, 10) })),
     tableUtilization: tableUtilization.map((r) => ({

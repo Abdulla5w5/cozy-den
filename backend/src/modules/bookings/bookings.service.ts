@@ -1359,7 +1359,7 @@ export async function getBookingById(id: number): Promise<BookingView | null> {
 
 /** Public lookup by verification code (the code itself is the capability). */
 export async function getBookingByCode(code: string): Promise<BookingView | null> {
-  const { rows } = await query<BookingRow>(`${BOOKING_SELECT} WHERE b.verification_code = $1`, [
+  const { rows } = await query<BookingRow>(`${BOOKING_SELECT} WHERE b.verification_code = $1 AND b.source <> 'event'`, [
     code.toUpperCase(),
   ]);
   // A booking from before passes existed gets its key the first time its

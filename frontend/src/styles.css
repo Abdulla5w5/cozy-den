@@ -589,12 +589,13 @@ table.data code {
 
 /* KPIs + bars */
 .kpis {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
   gap: 1rem;
   margin: 1.25rem 0;
 }
 .kpi {
-  flex: 1;
+  min-width: 0;
   background: var(--surface-low);
   border: 1px solid rgba(148, 211, 193, 0.12);
   border-radius: 14px;
@@ -9797,4 +9798,92 @@ button:where(.link:not(.danger), .tabs .active):hover:not(:disabled) {
 .host-earnings-table tfoot td {
   border-bottom: none;
   font-weight: 700;
+}
+
+/* Staff: refunds to make, and the cancel-a-booking dialog. */
+.refund-panel {
+  margin: 0 0 1.25rem;
+  padding: 0.9rem 1rem;
+  border: 2px solid var(--ink);
+  border-radius: 14px;
+  background: #fff1d6;
+}
+.refund-panel h3 {
+  margin: 0 0 0.3rem;
+  font-size: 1rem;
+}
+.refund-list {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0.6rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+.refund-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  padding: 0.55rem 0.7rem;
+  border: 1.5px solid var(--outline-variant);
+  border-radius: 10px;
+  background: #fff;
+  overflow-wrap: anywhere;
+}
+.refund-amount {
+  color: #b3220d;
+  font-weight: 800;
+}
+[data-theme='dark'] .refund-panel {
+  border-color: rgba(246, 239, 227, 0.72);
+  background: #2e2014;
+}
+[data-theme='dark'] .refund-row {
+  background: var(--surface-container);
+}
+[data-theme='dark'] .refund-amount {
+  color: var(--bad);
+}
+.cancel-backdrop {
+  position: fixed;
+  z-index: 2000;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  background: rgba(13, 15, 20, 0.6);
+}
+.cancel-dialog {
+  display: grid;
+  gap: 0.6rem;
+  width: min(100%, 460px);
+  max-height: calc(100dvh - 2rem);
+  padding: 1.2rem;
+  overflow-y: auto;
+  border: 3px solid var(--ink);
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 8px 8px 0 var(--ink);
+}
+.cancel-dialog h3,
+.cancel-dialog p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.cancel-dialog input {
+  width: 100%;
+  margin: 0;
+}
+[data-theme='dark'] .cancel-dialog {
+  border-color: rgba(246, 239, 227, 0.72);
+  background: var(--surface-container);
+  box-shadow: 8px 8px 0 #050608;
+}
+
+@media (max-width: 720px) {
+  .kpi strong {
+    font-size: 1.5rem;
+    overflow-wrap: anywhere;
+  }
 }

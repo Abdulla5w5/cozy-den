@@ -1,5 +1,7 @@
 import { query, withTransaction, TABLE_LOCK } from '../../db/pool';
 import { ApiError } from '../../middleware/error';
+import { slotStartsAt } from '../../utils/slots';
+import { notifyStaff } from '../../notifications/notify';
 
 export interface TodayBooking {
   id: number;
@@ -166,7 +168,8 @@ async function transition(
 ): Promise<number> {
   const byId = where.id != null;
   const { rows } = await query<{ id: number; status: string }>(
-    `SELECT id, status FROM bookings WHERE ${byId ? 'id = $1' : 'verification_code = $1'}`,
+    `SELECT id, status FROM bookings
+      WHERE ${byId ? 'id = $1' : 'verification_code = $1'} AND source <> 'event'`,
     [byId ? where.id : where.code!.toUpperCase()]
   );
   const booking = rows[0];
@@ -207,39 +210,183 @@ export async function confirmBooking(where: { id?: number; code?: string }): Pro
 }
 
 /**
- * Staff cancels a booking that is waiting for its guests or already seated.
- * The table (and any host) frees straight away. Nothing is refunded and no
- * one is emailed: staff refund in Tap or by hand, and tell the customer.
- * One conditional UPDATE, so two staff pressing at once cancel it once.
+ * What goes back to the customer, by the café's Terms: a full refund when the
+ * booking is cancelled more than 2 hours before it starts, half within 2 hours,
+ * and nothing once the group is more than an hour late (a no-show). Only a
+ * starting point: staff may change the amount, for a host fee for instance.
  */
-export async function cancelBooking(id: number, staffId: number): Promise<void> {
-  const { rows } = await query<{ status: string; total_cents: number; counter_cents: number }>(
-    `UPDATE bookings
-        SET status = 'cancelled', staff_cancelled_at = now(), staff_cancelled_by = $2
-      WHERE id = $1 AND status IN ('pending', 'arrived') AND source <> 'event'
-      RETURNING status, total_cents, counter_cents`,
-    [id, staffId],
-  );
-  if (rows[0]) {
-    console.log(
-      `[staff] booking ${id} cancelled by user ${staffId} ` +
-        `(paid online ${rows[0].total_cents}, by hand ${rows[0].counter_cents})`,
-    );
-    return;
-  }
-  const { rows: now } = await query<{ status: string; source: string }>(
-    'SELECT status, source FROM bookings WHERE id = $1',
+export function refundByTerms(
+  date: string,
+  timeSlot: string,
+  paidCents: number,
+  now: number = Date.now(),
+): { rule: 'full' | 'half' | 'none'; cents: number } {
+  const minutesToStart = (slotStartsAt(date, timeSlot) - now) / 60_000;
+  if (minutesToStart > 120) return { rule: 'full', cents: paidCents };
+  if (minutesToStart >= -60) return { rule: 'half', cents: Math.floor(paidCents / 2) };
+  return { rule: 'none', cents: 0 };
+}
+
+interface Cancellable {
+  status: string;
+  source: string;
+  total_cents: number;
+  counter_cents: number;
+  d: string;
+  time_slot: string;
+  guest_name: string;
+}
+
+async function loadCancellable(id: number): Promise<Cancellable> {
+  const { rows } = await query<Cancellable>(
+    `SELECT status, source, total_cents, counter_cents, to_char(booking_date, 'YYYY-MM-DD') AS d,
+            time_slot, guest_name
+       FROM bookings WHERE id = $1`,
     [id],
   );
-  if (!now[0]) throw new ApiError(404, 'No such booking.');
-  if (now[0].source === 'event') {
-    throw new ApiError(409, 'This is an event hold. Change it from the Events tab.');
-  }
-  if (now[0].status === 'cancelled') throw new ApiError(409, 'This booking is already cancelled.');
-  if (now[0].status === 'order_complete') {
+  const b = rows[0];
+  if (!b) throw new ApiError(404, 'No such booking.');
+  if (b.source === 'event') throw new ApiError(409, 'This is an event hold. Change it from the Events tab.');
+  if (b.status === 'cancelled') throw new ApiError(409, 'This booking is already cancelled.');
+  if (b.status === 'order_complete') {
     throw new ApiError(409, 'This booking is already done, so it cannot be cancelled.');
   }
-  throw new ApiError(409, 'This booking is still being paid for, so it cannot be cancelled yet.');
+  if (b.status === 'pending_payment') {
+    throw new ApiError(409, 'This booking is still being paid for, so it cannot be cancelled yet.');
+  }
+  return b;
+}
+
+/** What cancelling would owe, before staff confirm. Changes nothing. */
+export async function previewCancel(id: number): Promise<{
+  guestName: string;
+  paidCents: number;
+  counterCents: number;
+  rule: 'full' | 'half' | 'none';
+  suggestedCents: number;
+}> {
+  const b = await loadCancellable(id);
+  // Only money that came through the site goes back through Tap.
+  const paid = b.source === 'staff_manual' ? 0 : b.total_cents;
+  const s = refundByTerms(b.d, b.time_slot, paid);
+  return {
+    guestName: b.guest_name,
+    paidCents: paid,
+    counterCents: b.counter_cents,
+    rule: s.rule,
+    suggestedCents: s.cents,
+  };
+}
+
+/**
+ * Staff cancels a booking that is waiting for its guests or already seated.
+ * The table (and any host) frees straight away. Nothing is refunded or sent
+ * automatically: the amount owed is recorded, staff refund it by hand in Tap and
+ * tick it off, and tell the customer. What the café keeps still counts as
+ * revenue. One conditional UPDATE, so two staff pressing at once cancel it once.
+ */
+export async function cancelBooking(
+  id: number,
+  staffId: number,
+  refundCents?: number,
+): Promise<{ refundDueCents: number }> {
+  const preview = await previewCancel(id);
+  const refund = refundCents ?? preview.suggestedCents;
+  if (refund > preview.paidCents) {
+    throw new ApiError(400, 'The refund cannot be more than what was paid online.');
+  }
+  const { rows } = await query<{ total_cents: number; counter_cents: number }>(
+    `UPDATE bookings
+        SET status = 'cancelled', staff_cancelled_at = now(), staff_cancelled_by = $2,
+            refund_due_cents = $3
+      WHERE id = $1 AND status IN ('pending', 'arrived') AND source <> 'event'
+      RETURNING total_cents, counter_cents`,
+    [id, staffId, refund],
+  );
+  if (!rows[0]) throw new ApiError(409, 'Someone else just changed this booking. Refresh and try again.');
+  console.log(
+    `[staff] booking ${id} cancelled by user ${staffId} ` +
+      `(paid online ${rows[0].total_cents}, refund ${refund}, by hand ${rows[0].counter_cents})`,
+  );
+  if (refund > 0) {
+    void notifyStaff({
+      kind: 'staff_refund_due',
+      data: { name: preview.guestName, amount: `KD ${(refund / 100).toFixed(2)}` },
+      link: '/staff/dashboard',
+      dedupeKey: `staff_refund_due:${id}`,
+    });
+  }
+  return { refundDueCents: refund };
+}
+
+export interface RefundRow {
+  id: number;
+  code: string;
+  guestName: string;
+  contact: string;
+  tableLabel: string;
+  date: string;
+  timeSlot: string;
+  paidCents: number;
+  refundDueCents: number;
+  /** What the café keeps. */
+  keptCents: number;
+  refunded: boolean;
+  cancelledAt: string;
+}
+
+/** Refunds still to make, then those made in the last two weeks. */
+export async function listRefunds(): Promise<RefundRow[]> {
+  const { rows } = await query<{
+    id: number;
+    verification_code: string;
+    guest_name: string;
+    guest_phone: string | null;
+    guest_email: string | null;
+    label: string;
+    d: string;
+    time_slot: string;
+    total_cents: number;
+    refund_due_cents: number;
+    refunded: boolean;
+    staff_cancelled_at: Date;
+  }>(
+    `SELECT b.id, b.verification_code, b.guest_name, b.guest_phone, b.guest_email, t.label,
+            to_char(b.booking_date, 'YYYY-MM-DD') AS d, b.time_slot, b.total_cents,
+            b.refund_due_cents, b.refunded_at IS NOT NULL AS refunded, b.staff_cancelled_at
+       FROM bookings b JOIN tables t ON t.id = b.table_id
+      WHERE b.status = 'cancelled' AND b.refund_due_cents > 0
+        AND (b.refunded_at IS NULL OR b.refunded_at > now() - interval '14 days')
+      ORDER BY (b.refunded_at IS NOT NULL), b.staff_cancelled_at
+      LIMIT 200`,
+  );
+  return rows.map((r) => ({
+    id: r.id,
+    code: r.verification_code,
+    guestName: r.guest_name,
+    contact: r.guest_phone ?? r.guest_email ?? '',
+    tableLabel: r.label,
+    date: r.d,
+    timeSlot: r.time_slot,
+    paidCents: r.total_cents,
+    refundDueCents: r.refund_due_cents,
+    keptCents: r.total_cents - r.refund_due_cents,
+    refunded: r.refunded,
+    cancelledAt: r.staff_cancelled_at.toISOString(),
+  }));
+}
+
+/** "I have refunded this in Tap", or undo a wrong tick. */
+export async function setBookingRefunded(id: number, refunded: boolean, staffId: number): Promise<void> {
+  const { rowCount } = await query(
+    `UPDATE bookings
+        SET refunded_at = CASE WHEN $2 THEN COALESCE(refunded_at, now()) END,
+            refunded_by = CASE WHEN $2 THEN COALESCE(refunded_by, $3) END
+      WHERE id = $1 AND status = 'cancelled' AND refund_due_cents > 0`,
+    [id, refunded, staffId],
+  );
+  if (!rowCount) throw new ApiError(409, 'There is no refund to make here.');
+  console.log(`[staff] booking ${id} refund marked ${refunded ? 'made' : 'not made'} by user ${staffId}`);
 }
 
 /** Staff marks the session finished. */

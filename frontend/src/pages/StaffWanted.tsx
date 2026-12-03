@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { api } from '../api/client';
 import { useI18n } from '../i18n';
 import { formatDay } from '../formatDay';
-import { CancelSession, EditSession } from '../components/SessionEditor';
+import { CancelSession, ChooseTable, EditSession } from '../components/SessionEditor';
 import { LoadFailed, useLength } from './WantedBoard';
 
 /**
@@ -49,6 +49,8 @@ interface StaffPost {
     refunded: boolean;
   }[];
   cancelNote: string | null;
+  tableId: number | null;
+  tableLabel: string | null;
 }
 
 const DAY_KEYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
@@ -60,7 +62,7 @@ export function StaffWanted() {
   const [posts, setPosts] = useState<StaffPost[] | null>(null);
   const [archive, setArchive] = useState(false);
   // One open editor at a time, and what the last save said.
-  const [editing, setEditing] = useState<{ id: number; what: 'edit' | 'cancel' } | null>(null);
+  const [editing, setEditing] = useState<{ id: number; what: 'edit' | 'cancel' | 'approve' | 'table' } | null>(null);
   // A tick shown at once, while it saves.
   const [ticking, setTicking] = useState<{ id: number; value: boolean } | null>(null);
   const [saved, setSaved] = useState<{ id: number; text: string } | null>(null);
@@ -153,7 +155,7 @@ export function StaffWanted() {
     setBusy(null);
   }
 
-  function open(post: StaffPost, what: 'edit' | 'cancel') {
+  function open(post: StaffPost, what: 'edit' | 'cancel' | 'approve' | 'table') {
     setError(null);
     setSaved(null);
     setEditing({ id: post.id, what });
@@ -259,6 +261,11 @@ export function StaffWanted() {
               </ul>
             ) : null}
 
+            {p.tableLabel && !['cancelled', 'rejected'].includes(p.status) && (
+              <p className="muted">
+                {t('staff.wbTable')}: <bdi>{p.tableLabel}</bdi>
+              </p>
+            )}
             {p.interested.length > 0 && (
               <>
                 <h4>{t('staff.wbInterested')}</h4>
@@ -309,6 +316,16 @@ export function StaffWanted() {
                 onDone={(text) => void finished(p.id, text)}
               />
             )}
+            {editing?.id === p.id && (editing.what === 'approve' || editing.what === 'table') && (
+              <ChooseTable
+                postId={p.id}
+                mode={editing.what}
+                busy={busy !== null}
+                setBusy={(b) => setBusy(b ? p.id : null)}
+                onClose={() => setEditing(null)}
+                onDone={(text) => void finished(p.id, text)}
+              />
+            )}
             {editing?.id === p.id && editing.what === 'cancel' && (
               <CancelSession
                 session={p}
@@ -333,7 +350,7 @@ export function StaffWanted() {
                     <button
                       className="primary"
                       disabled={busy !== null || editing !== null || p.started}
-                      onClick={() => moderate(p, 'approve')}
+                      onClick={() => open(p, 'approve')}
                     >
                       {t('staff.wbApprove')}
                     </button>
@@ -347,7 +364,17 @@ export function StaffWanted() {
                     </button>
                   </>
                 )}
-                {!p.started && ['pending', 'open', 'completed'].includes(p.status) && (
+                {!p.ended && ['open', 'completed'].includes(p.status) && (
+                <button
+                  type="button"
+                  className="link"
+                  disabled={busy !== null || editing !== null}
+                  onClick={() => open(p, 'table')}
+                >
+                  {t(p.tableLabel ? 'staff.wbTableChange' : 'staff.wbTableChoose')}
+                </button>
+              )}
+              {!p.started && ['pending', 'open', 'completed'].includes(p.status) && (
                   <button
                     type="button"
                     className="link"

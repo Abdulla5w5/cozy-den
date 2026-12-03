@@ -4,6 +4,7 @@ import { isRealDate } from '../../utils/dates';
 import { isValidDuration, isValidStart, slotHasStarted, slotStartsAt } from '../../utils/slots';
 import { announceCancelled, announceMoved } from './wanted.notices';
 import { ENDED, STARTED, type PostStatus } from './wanted.service';
+import { syncWantedHold } from './wanted.tables';
 
 /**
  * Staff moving or cancelling a session. Money is never moved here: people who
@@ -137,6 +138,21 @@ export async function changeSession(
         moved,
       ],
     );
+    // A bigger group must still fit the table that is held.
+    if (maxPlayers > post.max_players) {
+      const { rows: fit } = await client.query<{ capacity: number }>(
+        `SELECT t.capacity FROM wanted_posts p JOIN tables t ON t.id = p.table_id WHERE p.id = $1`,
+        [id],
+      );
+      if (fit[0] && fit[0].capacity < maxPlayers) {
+        throw new ApiError(
+          409,
+          `The table held for this session seats ${fit[0].capacity}. Choose a bigger table first, or keep the maximum at ${fit[0].capacity} or fewer.`,
+        );
+      }
+    }
+    // The held table follows the session; if it is not free then, nothing changes.
+    if (moved) await syncWantedHold(client, id);
     if (moved) {
       await client.query(
         `INSERT INTO wanted_post_changes (post_id, change_no, was_date, was_start, was_duration)
@@ -171,13 +187,18 @@ export async function cancelSession(
   /** The session staff were looking at. */
   expected: { sessionDate: string; startTime: string | null },
 ): Promise<void> {
-  const { rowCount } = await query(
-    `UPDATE wanted_posts p
-        SET status = 'cancelled', cancelled_at = now(), cancelled_by = $2, cancel_note = NULLIF($3, '')
-      WHERE p.id = $1 AND p.status IN ('open', 'completed') AND NOT ${ENDED}
-        AND p.session_date = $4::date AND p.start_time IS NOT DISTINCT FROM $5`,
-    [id, staffId, note, expected.sessionDate, expected.startTime],
-  );
+  // The status and the freed table change together or not at all.
+  const rowCount = await withTransaction(async (client) => {
+    const res = await client.query(
+      `UPDATE wanted_posts p
+          SET status = 'cancelled', cancelled_at = now(), cancelled_by = $2, cancel_note = NULLIF($3, '')
+        WHERE p.id = $1 AND p.status IN ('open', 'completed') AND NOT ${ENDED}
+          AND p.session_date = $4::date AND p.start_time IS NOT DISTINCT FROM $5`,
+      [id, staffId, note, expected.sessionDate, expected.startTime],
+    );
+    if (res.rowCount) await client.query('DELETE FROM bookings WHERE wanted_post_id = $1', [id]);
+    return res.rowCount;
+  });
   if (!rowCount) {
     const { rows } = await query<{ status: PostStatus; ended: boolean }>(
       `SELECT p.status, ${ENDED} AS ended FROM wanted_posts p WHERE p.id = $1`,

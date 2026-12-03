@@ -1,4 +1,4 @@
-import { FormEvent, useState } from 'react';
+import { FormEvent, useEffect, useState } from 'react';
 import { api } from '../api/client';
 import { formatDay } from '../formatDay';
 import { useI18n } from '../i18n';
@@ -232,6 +232,128 @@ export function CancelSession({
       <div className="host-actions">
         <button className="primary" disabled={busy}>
           {busy ? t('staff.wbWorking') : t('staff.wbCancelGo')}
+        </button>
+        <button type="button" className="link" disabled={busy} onClick={onClose}>
+          {t('staff.wbBack')}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+interface PostTable {
+  id: number;
+  label: string;
+  capacity: number;
+  fits: boolean;
+  free: boolean;
+  current: boolean;
+}
+
+/**
+ * Staff choose the table a Wanted Board session holds: as they approve it, or
+ * later (change it, or clear it). Only tables that seat the maximum and are free
+ * for the session's whole time can be picked; the server checks it again.
+ */
+export function ChooseTable({
+  postId,
+  mode,
+  busy,
+  setBusy,
+  onClose,
+  onDone,
+}: {
+  postId: number;
+  mode: 'approve' | 'table';
+  busy: boolean;
+  setBusy: (b: boolean) => void;
+  onClose: () => void;
+  onDone: (message: string) => void;
+}) {
+  const { t } = useI18n();
+  const [tables, setTables] = useState<PostTable[] | null>(null);
+  const [choice, setChoice] = useState<string>('');
+  const [error, setError] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    setFailed(false);
+    api
+      .get<{ tables: PostTable[] }>(`/staff/wanted/${postId}/tables`)
+      .then((r) => {
+        if (!active) return;
+        setTables(r.tables);
+        // The table it holds now, else the smallest free one that fits.
+        const cur = r.tables.find((x) => x.current);
+        const first = r.tables.find((x) => x.free && x.fits);
+        setChoice(String(cur?.id ?? (mode === 'approve' ? first?.id ?? '' : '')));
+      })
+      .catch(() => active && setFailed(true));
+    return () => {
+      active = false;
+    };
+  }, [postId, mode, attempt]);
+
+  async function save(e: FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setBusy(true);
+    const tableId = choice === '' ? null : Number(choice);
+    try {
+      if (mode === 'approve') {
+        await api.post(`/staff/wanted/${postId}/moderate`, { decision: 'approve', tableId });
+        onDone(t('staff.wbApproved'));
+      } else {
+        await api.put(`/staff/wanted/${postId}/table`, { tableId });
+        onDone(t(tableId === null ? 'staff.wbTableCleared' : 'staff.wbTableSaved'));
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('staff.wbActionFailed'));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form className="session-editor" onSubmit={save}>
+      {failed ? (
+        <p className="wb-error" role="alert">
+          {t('wb.loadFailed')}{' '}
+          <button type="button" className="link" onClick={() => setAttempt((n) => n + 1)}>
+            {t('wb.retry')}
+          </button>
+        </p>
+      ) : tables === null ? (
+        <p>{t('loading')}</p>
+      ) : (
+        <>
+          <label className="field">
+            {t('staff.wbTable')}
+            <select value={choice} onChange={(e) => setChoice(e.target.value)}>
+              <option value="">{t(mode === 'approve' ? 'staff.wbTableLater' : 'staff.wbTableNone')}</option>
+              {tables.map((x) => {
+                const ok = x.fits && (x.free || x.current);
+                return (
+                  <option key={x.id} value={x.id} disabled={!ok}>
+                    {x.label} ({x.capacity})
+                    {!x.fits ? ` · ${t('staff.wbTableSmall')}` : !x.free ? ` · ${t('staff.wbTableBusy')}` : ''}
+                  </option>
+                );
+              })}
+            </select>
+          </label>
+          <p className="muted">{t('staff.wbTableHint')}</p>
+        </>
+      )}
+      {error && (
+        <p className="wb-error" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="host-actions">
+        <button className="primary" disabled={busy || tables === null}>
+          {busy ? t('staff.wbWorking') : t(mode === 'approve' ? 'staff.wbApprove' : 'staff.changeSave')}
         </button>
         <button type="button" className="link" disabled={busy} onClick={onClose}>
           {t('staff.wbBack')}

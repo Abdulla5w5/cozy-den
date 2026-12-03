@@ -6,6 +6,7 @@ import { ApiError } from '../../middleware/error';
 import { isRealDate } from '../../utils/dates';
 import { isValidDuration, isValidStart, slotStartsAt } from '../../utils/slots';
 import { announceDecision, announceLatePayment, announceMovedToBuyer } from './wanted.notices';
+import { assignTable } from './wanted.tables';
 
 /**
  * The Wanted Board.
@@ -24,7 +25,8 @@ import { announceDecision, announceLatePayment, announceMovedToBuyer } from './w
  *     accidentally carry identity: the public query never selects those
  *     columns at all.
  *
- * No table is held automatically: staff arrange the table for a session.
+ * A table is held only when staff choose one (on approval, or later): the hold is
+ * an ordinary bookings row, so nothing else can book that table at that time.
  */
 
 /** A session must be posted at least this long before it starts. */
@@ -387,11 +389,21 @@ export interface StaffPost extends PublicPost {
   }[];
   /** What staff told the players when they cancelled. */
   cancelNote: string | null;
+  /** The table the session holds, if staff have chosen one. */
+  tableId: number | null;
+  tableLabel: string | null;
 }
 
 /** Full detail including identities — staff routes only. */
 export async function listPostsForStaff(status?: PostStatus): Promise<StaffPost[]> {
-  const { rows } = await query<PublicRow & { poster_name: string; poster_email: string; cancel_note: string | null }>(
+  const { rows } = await query<PublicRow & {
+      poster_name: string;
+      poster_email: string;
+      cancel_note: string | null;
+      table_id: number | null;
+      table_label: string | null;
+    }
+  >(
     `SELECT p.id, p.game_id, COALESCE(g.title, p.game_name) AS game_title,
             p.duration_min,
             COALESCE((SELECT sum(s.seats) FROM wanted_post_seats s
@@ -402,9 +414,11 @@ export async function listPostsForStaff(status?: PostStatus): Promise<StaffPost[
             p.posted_by,
             (SELECT count(*) FROM wanted_post_interests i WHERE i.post_id = p.id)
               AS interest_count,
-            u.name AS poster_name, u.email AS poster_email, p.cancel_note
+            u.name AS poster_name, u.email AS poster_email, p.cancel_note,
+            p.table_id, tb.label AS table_label
        FROM wanted_posts p
        LEFT JOIN games g ON g.id = p.game_id
+       LEFT JOIN tables tb ON tb.id = p.table_id
        JOIN users u ON u.id = p.member_id
       WHERE ($1::text IS NULL OR p.status = $1)
       ORDER BY CASE p.status WHEN 'pending' THEN 0 WHEN 'open' THEN 1 ELSE 2 END,
@@ -479,18 +493,34 @@ export async function listPostsForStaff(status?: PostStatus): Promise<StaffPost[
     interested: byPost.get(r.id) ?? [],
     seatBuyers: seatsByPost.get(r.id) ?? [],
     cancelNote: r.cancel_note,
+    tableId: r.table_id,
+    tableLabel: r.table_label,
   }));
 }
 
-/** Staff approval gate: 'pending' -> 'open' (published) or 'rejected' (hidden). */
-export async function moderatePost(id: number, decision: 'approve' | 'reject'): Promise<PublicPost> {
+/**
+ * Staff approval gate: 'pending' -> 'open' (published) or 'rejected' (hidden).
+ * Approving can also put the session on a table, in the same step: if that
+ * table is not free the post stays as it was.
+ */
+export async function moderatePost(
+  id: number,
+  decision: 'approve' | 'reject',
+  tableId: number | null = null,
+): Promise<PublicPost> {
   const next: PostStatus = decision === 'approve' ? 'open' : 'rejected';
   // A session that has already begun cannot be published, only rejected.
-  const { rowCount } = await query(
-    `UPDATE wanted_posts p SET status = $2
-      WHERE p.id = $1 AND p.status = 'pending' AND ($2 = 'rejected' OR NOT ${STARTED})`,
-    [id, next],
-  );
+  const rowCount = await withTransaction(async (client) => {
+    const done = await client.query(
+      `UPDATE wanted_posts p SET status = $2
+        WHERE p.id = $1 AND p.status = 'pending' AND ($2 = 'rejected' OR NOT ${STARTED})`,
+      [id, next],
+    );
+    if (done.rowCount && decision === 'approve' && tableId !== null) {
+      await assignTable(client, id, tableId);
+    }
+    return done.rowCount;
+  });
   if (!rowCount) {
     const { rows } = await query<{ status: PostStatus }>(
       'SELECT status FROM wanted_posts WHERE id = $1',

@@ -187,6 +187,11 @@ export interface MonthlyAnalytics {
   bookingsCount: number;
   revenueCents: number;
   counterCents: number;
+  /** What the café kept of table bookings it cancelled (inside revenue). */
+  keptCents: number;
+  /** Seats paid for events and Wanted Board sessions in the month. */
+  eventSeatCents: number;
+  wantedSeatCents: number;
   popularGames: { title: string; bookings: number }[];
   peakSlots: { timeSlot: string; bookings: number }[];
   tableUtilization: { label: string; capacity: number; bookings: number }[];

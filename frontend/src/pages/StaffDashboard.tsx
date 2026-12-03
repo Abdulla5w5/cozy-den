@@ -7,6 +7,8 @@ import { MonthlyAnalytics, SHARE_PARTY_MAX, SHARE_PARTY_MIN, StaffBooking, Table
 import { EventsTab, PromoTab, GamesTab, MenuTab } from './StaffContent';
 import { SupportTab } from './StaffSupport';
 import { StaffWanted } from './StaffWanted';
+import { CancelBookingDialog } from '../components/CancelBookingDialog';
+import { RefundList } from '../components/RefundList';
 import { StaffPricing } from './StaffPricing';
 import { StaffHosts } from './StaffHosts';
 import { CafeFloorPlan, FloorTable } from '../components/CafeFloorPlan';
@@ -275,6 +277,10 @@ function TodayTab() {
     };
   }, [fetchBookings]);
 
+  // The booking being cancelled, and a bump that reloads the refunds to make.
+  const [cancelling, setCancelling] = useState<StaffBooking | null>(null);
+  const [refundTick, setRefundTick] = useState(0);
+
   async function act(path: string, body?: unknown) {
     setError(null);
     try {
@@ -393,10 +399,12 @@ function TodayTab() {
           )}
         </div>
       )}
+      <RefundList refreshKey={refundTick} />
       <TableFloorView
         date={date}
         bookings={bookings}
         onAct={act}
+        onCancel={setCancelling}
         onPrint={setPrinting}
         onNotesSaved={fetchBookings}
         noteDrafts={noteDrafts.current}
@@ -523,11 +531,7 @@ function TodayTab() {
                 {canChange(b) && (
                   <button
                     className="link danger"
-                    onClick={() => {
-                      if (window.confirm(t('staff.cancelConfirm', { name: b.guestName }))) {
-                        act(`/staff/bookings/${b.id}/cancel`);
-                      }
-                    }}
+                    onClick={() => setCancelling(b)}
                   >
                     {t('staff.cancelBtn')}
                   </button>
@@ -593,6 +597,20 @@ function TodayTab() {
       </table>
         </div>
       {printing && <Receipt booking={printing} date={date} />}
+      {cancelling !== null && (
+        <CancelBookingDialog
+          bookingId={cancelling.id}
+          table={cancelling.tableLabel}
+          date={date}
+          time={cancelling.timeSlot}
+          onClose={() => setCancelling(null)}
+          onDone={() => {
+            setCancelling(null);
+            setRefundTick((n) => n + 1);
+            load();
+          }}
+        />
+      )}
     </section>
   );
 }
@@ -1274,6 +1292,7 @@ function TableFloorView({
   date,
   bookings,
   onAct,
+  onCancel,
   onPrint,
   onNotesSaved,
   noteDrafts,
@@ -1285,6 +1304,7 @@ function TableFloorView({
   date: string;
   bookings: StaffBooking[];
   onAct: (path: string) => void;
+  onCancel: (booking: StaffBooking) => void;
   onPrint: (b: StaffBooking) => void;
   onNotesSaved: () => void;
   noteDrafts: Map<number, NoteDraft>;
@@ -1570,10 +1590,8 @@ function TableFloorView({
                             <button
                               className="link danger"
                               onClick={() => {
-                                if (window.confirm(t('staff.cancelConfirm', { name: b.guestName }))) {
-                                  setChanging(null);
-                                  onAct(`/staff/bookings/${b.id}/cancel`);
-                                }
+                                setChanging(null);
+                                onCancel(b);
                               }}
                             >
                               {t('staff.cancelBtn')}
@@ -2036,7 +2054,16 @@ function AnalyticsTab() {
               <span>{t('staff.revenueCounter')}</span>
               <strong>{money(data.counterCents)}</strong>
             </div>
+            <div className="kpi">
+              <span>{t('staff.seatsEvents')}</span>
+              <strong>{money(data.eventSeatCents)}</strong>
+            </div>
+            <div className="kpi">
+              <span>{t('staff.seatsWanted')}</span>
+              <strong>{money(data.wantedSeatCents)}</strong>
+            </div>
           </div>
+          <p className="muted">{t('staff.revenueNote')}</p>
 
           <div className="analytics-grid">
             <div>

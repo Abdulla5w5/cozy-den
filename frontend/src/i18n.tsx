@@ -1163,6 +1163,154 @@ const dict: Record<string, { en: string; ar: string }> = {
     en: 'Could not load the free hosts for this time.',
     ar: 'ما قدرنا نحمّل المضيفين الفاضيين بهالوقت.',
   },
+  'notif.staff_refund_due.title': {
+    en: 'Refund to make: {name}',
+    ar: 'في استرجاع لازم يتم: {name}',
+  },
+  'notif.staff_refund_due.body': {
+    en: '{amount} for a cancelled booking. Refund it in Tap, then tick it.',
+    ar: '{amount} لحجز ملغي. رجّعها من Tap وبعدين علّم عليها.',
+  },
+  'staff.cancelTitle': {
+    en: 'Cancel booking',
+    ar: 'إلغاء الحجز',
+  },
+  'staff.cancelFrees': {
+    en: 'The table is free again straight away.',
+    ar: 'الطاولة تصير فاضية على طول.',
+  },
+  'staff.cancelPaid': {
+    en: 'Paid online: {amount}.',
+    ar: 'المدفوع أونلاين: {amount}.',
+  },
+  'staff.cancelRule.full': {
+    en: 'By the Terms: a full refund (more than 2 hours before).',
+    ar: 'حسب الشروط: استرجاع كامل (قبل أكثر من ساعتين).',
+  },
+  'staff.cancelRule.half': {
+    en: 'By the Terms: half back (within 2 hours).',
+    ar: 'حسب الشروط: النص يرجع (خلال ساعتين).',
+  },
+  'staff.cancelRule.none': {
+    en: 'By the Terms: no refund (more than an hour late).',
+    ar: 'حسب الشروط: ما في استرجاع (تأخر أكثر من ساعة).',
+  },
+  'staff.cancelRefund': {
+    en: 'Refund to the customer (KD)',
+    ar: 'المبلغ المسترجع للعميل (د.ك)',
+  },
+  'staff.cancelTooMuch': {
+    en: 'It cannot be more than was paid: {amount}.',
+    ar: 'ما يصير أكثر من المدفوع: {amount}.',
+  },
+  'staff.cancelBadAmount': {
+    en: 'Enter an amount like 3.50.',
+    ar: 'اكتب مبلغ مثل 3.50.',
+  },
+  'staff.cancelHelp': {
+    en: 'You can change the amount, for a host fee for instance. Nothing is refunded automatically: refund it in Tap, then tick it in "Refunds to make". What the café keeps still counts as revenue.',
+    ar: 'تقدر تغيّر المبلغ، مثلاً لرسوم المضيف. ما في استرجاع تلقائي: رجّعها من Tap وبعدين علّم عليها في "استرجاعات لازم تتم". اللي يبقى للكافيه يبقى بالإيرادات.',
+  },
+  'staff.cancelNothingPaid': {
+    en: 'Nothing was paid online, so there is nothing to refund.',
+    ar: 'ما انْدفع شي أونلاين، فما في شي يرجع.',
+  },
+  'staff.cancelCounter': {
+    en: '{amount} was taken by hand at the counter: hand it back yourself.',
+    ar: 'انحصّل {amount} باليد عند الكاونتر: رجّعه بنفسك.',
+  },
+  'staff.cancelGo': {
+    en: 'Cancel the booking',
+    ar: 'ألغِ الحجز',
+  },
+  'staff.refundsTitle': {
+    en: 'Refunds to make',
+    ar: 'استرجاعات لازم تتم',
+  },
+  'staff.refundsOwed': {
+    en: 'Refunds to make: {n} ({amount})',
+    ar: 'استرجاعات لازم تتم: {n} ({amount})',
+  },
+  'staff.refundsNone': {
+    en: 'No refunds waiting.',
+    ar: 'ما في استرجاعات معلّقة.',
+  },
+  'staff.refundsHelp': {
+    en: 'Refund each in Tap, then tick it. Cancelled bookings that owe money stay here until you do.',
+    ar: 'رجّع كل واحد من Tap وبعدين علّم عليه. الحجوزات الملغية اللي عليها فلوس تبقى هني لين تعلّم.',
+  },
+  'staff.refundsMade': {
+    en: 'Made in the last 2 weeks ({n})',
+    ar: 'اللي تمت آخر أسبوعين ({n})',
+  },
+  'staff.refundDue': {
+    en: 'Refund {amount}',
+    ar: 'استرجاع {amount}',
+  },
+  'staff.refundOf': {
+    en: 'of {paid} paid',
+    ar: 'من {paid} مدفوعة',
+  },
+  'staff.refundKept': {
+    en: 'café keeps {kept}',
+    ar: 'الكافيه يحتفظ بـ {kept}',
+  },
+  'staff.seatsEvents': {
+    en: 'Event seats paid',
+    ar: 'مقاعد الفعاليات المدفوعة',
+  },
+  'staff.seatsWanted': {
+    en: 'Wanted Board seats paid',
+    ar: 'مقاعد لوحة الطلبات المدفوعة',
+  },
+  'staff.revenueNote': {
+    en: 'Revenue is table bookings, including what the café kept from cancelled ones. Event and Wanted Board seats are shown apart, by the day of the event or session.',
+    ar: 'الإيرادات هي حجوزات الطاولات، وفيها اللي احتفظ فيه الكافيه من الملغية. مقاعد الفعاليات ولوحة الطلبات مفصولة، حسب يوم الفعالية أو الجلسة.',
+  },
+  'staff.wbTable': {
+    en: 'Table',
+    ar: 'الطاولة',
+  },
+  'staff.wbTableLater': {
+    en: 'Decide the table later',
+    ar: 'أحدد الطاولة بعدين',
+  },
+  'staff.wbTableNone': {
+    en: 'No table held',
+    ar: 'بدون طاولة محجوزة',
+  },
+  'staff.wbTableSmall': {
+    en: 'too small',
+    ar: 'صغيرة',
+  },
+  'staff.wbTableBusy': {
+    en: 'busy then',
+    ar: 'مشغولة بهالوقت',
+  },
+  'staff.wbTableHint': {
+    en: 'Only tables that seat the maximum players and are free for the whole session can be chosen. The table is held, so customers cannot book it then.',
+    ar: 'تقدر تختار بس طاولات تتسع للحد الأعلى وفاضية طول الجلسة. الطاولة تنحجز، فالعملاء ما يقدرون يحجزونها بهالوقت.',
+  },
+  'staff.wbTableChoose': {
+    en: 'Choose table',
+    ar: 'اختر الطاولة',
+  },
+  'staff.wbTableChange': {
+    en: 'Change table',
+    ar: 'غيّر الطاولة',
+  },
+  'staff.wbTableSaved': {
+    en: 'Table held.',
+    ar: 'تم حجز الطاولة.',
+  },
+  'staff.wbTableCleared': {
+    en: 'Table released.',
+    ar: 'تم تحرير الطاولة.',
+  },
+  'staff.wbApproved': {
+    en: 'Approved and published.',
+    ar: 'تمت الموافقة والنشر.',
+  },
   'wb.postOne': { en: 'Post a game', ar: 'انشر لعبة' },
   'wb.close': { en: 'Cancel', ar: 'إلغاء' },
   'wb.signInToPost': {
@@ -1733,10 +1881,6 @@ const dict: Record<string, { en: string; ar: string }> = {
     ar: 'هالطاولة فاضية لين {end} بس، فالحجز راح يخلص أبكر.',
   },
   'staff.cancelBtn': { en: 'Cancel', ar: 'إلغاء' },
-  'staff.cancelConfirm': {
-    en: "Cancel {name}'s booking? The table becomes free straight away and this cannot be undone. Nothing is refunded automatically: refund any payment in Tap or by hand, and let the customer know. Its money stops counting in revenue.",
-    ar: 'تأكيد إلغاء حجز {name}؟ الطاولة تصير فاضية على طول وما يمكن التراجع. ما في استرجاع تلقائي للفلوس: رجّع أي دفعة من Tap أو باليد، وبلّغ العميل. فلوس هالحجز ما راح تنحسب في الإيرادات.',
-  },
   'staff.doneConfirm': {
     en: 'Mark this booking done? The table becomes free straight away, and this cannot be undone.',
     ar: 'تأكيد إنهاء الحجز؟ الطاولة تصير فاضية على طول، وما يمكن التراجع.',

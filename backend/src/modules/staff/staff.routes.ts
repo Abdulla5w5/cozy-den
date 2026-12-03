@@ -8,6 +8,9 @@ import {
   confirmBooking,
   completeBooking,
   cancelBooking,
+  previewCancel,
+  listRefunds,
+  setBookingRefunded,
   setBookingNotes,
   setCounterMoney,
 } from './staff.service';
@@ -21,6 +24,7 @@ import {
 } from '../support/support.service';
 import { deletePost, listPostsForStaff, moderatePost, type PostStatus } from '../wanted/wanted.service';
 import { cancelSession, changeSession, setSeatRefunded } from '../wanted/wanted.staff';
+import { listTablesForPost, setPostTable } from '../wanted/wanted.tables';
 import { setReviewed } from '../support/support.service';
 import {
   deleteOverride,
@@ -237,14 +241,66 @@ staffRouter.post(
   }
 );
 
-// POST /api/staff/bookings/:id/cancel — frees the table; refunds are by hand.
-staffRouter.post(
-  '/bookings/:id/cancel',
+const refundedSchema = z.object({ refunded: z.boolean() });
+
+const cancelBookingSchema = z.object({
+  // What goes back to the customer, in 1/100 KD; left out = by the Terms.
+  refundCents: z.number().int().min(0).max(1_000_000).optional(),
+});
+
+// GET /api/staff/bookings/:id/cancel-preview — what cancelling would owe.
+staffRouter.get(
+  '/bookings/:id/cancel-preview',
   requireStaff,
   validate(idParam, 'params'),
   async (req, res, next) => {
     try {
-      await cancelBooking(Number(req.params.id), req.user!.sub);
+      res.set('Cache-Control', 'no-store');
+      res.json(await previewCancel(Number(req.params.id)));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+// POST /api/staff/bookings/:id/cancel — frees the table, records the refund owed.
+// Refunds are made by hand in Tap and ticked off.
+staffRouter.post(
+  '/bookings/:id/cancel',
+  requireStaff,
+  validate(idParam, 'params'),
+  validate(cancelBookingSchema),
+  async (req, res, next) => {
+    try {
+      res.json({
+        ok: true,
+        ...(await cancelBooking(Number(req.params.id), req.user!.sub, req.body.refundCents)),
+      });
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+// GET /api/staff/refunds — table-booking refunds still to make, and recent ones.
+staffRouter.get('/refunds', requireStaff, async (_req, res, next) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    res.json({ refunds: await listRefunds() });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// PUT /api/staff/bookings/:id/refunded — "I have refunded this in Tap".
+staffRouter.put(
+  '/bookings/:id/refunded',
+  requireStaff,
+  validate(idParam, 'params'),
+  validate(refundedSchema),
+  async (req, res, next) => {
+    try {
+      await setBookingRefunded(Number(req.params.id), req.body.refunded, req.user!.sub);
       res.json({ ok: true });
     } catch (err) {
       next(err);
@@ -423,7 +479,11 @@ staffRouter.get('/wanted', requireStaff, validate(wantedQuery, 'query'), async (
   }
 });
 
-const decisionSchema = z.object({ decision: z.enum(['approve', 'reject']) });
+const decisionSchema = z.object({
+  decision: z.enum(['approve', 'reject']),
+  // The table to hold for the session, chosen as it is approved.
+  tableId: z.number().int().positive().max(2147483647).nullable().optional(),
+});
 
 // POST /api/staff/wanted/:id/moderate — publish a pending post, or reject it.
 staffRouter.post(
@@ -433,7 +493,7 @@ staffRouter.post(
   validate(decisionSchema),
   async (req, res, next) => {
     try {
-      res.json({ post: await moderatePost(Number(req.params.id), req.body.decision) });
+      res.json({ post: await moderatePost(Number(req.params.id), req.body.decision, req.body.tableId ?? null) });
     } catch (err) {
       next(err);
     }
@@ -501,7 +561,6 @@ staffRouter.post(
   },
 );
 
-const refundedSchema = z.object({ refunded: z.boolean() });
 
 // PUT /api/staff/wanted/seats/:id/refunded — "I have refunded this in Tap".
 staffRouter.put(
@@ -512,6 +571,41 @@ staffRouter.put(
   async (req, res, next) => {
     try {
       await setSeatRefunded(Number(req.params.id), req.body.refunded, req.user!.sub);
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+// GET /api/staff/wanted/:id/tables — tables, with whether each fits and is free.
+staffRouter.get(
+  '/wanted/:id/tables',
+  requireStaff,
+  validate(idParam, 'params'),
+  async (req, res, next) => {
+    try {
+      res.set('Cache-Control', 'no-store');
+      res.json({ tables: await listTablesForPost(Number(req.params.id)) });
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+const postTableSchema = z.object({
+  tableId: z.number().int().positive().max(2147483647).nullable(),
+});
+
+// PUT /api/staff/wanted/:id/table — choose, change or clear the table of a session.
+staffRouter.put(
+  '/wanted/:id/table',
+  requireStaff,
+  validate(idParam, 'params'),
+  validate(postTableSchema),
+  async (req, res, next) => {
+    try {
+      await setPostTable(Number(req.params.id), req.body.tableId);
       res.json({ ok: true });
     } catch (err) {
       next(err);
