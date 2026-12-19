@@ -54,7 +54,10 @@ export function MyBookings() {
             <div className="feature-card" key={b.id}>
               <div className="mcard-top">
                 <span className={`status ${b.status}`}>{t(`status.${b.status}`)}</span>
-                <span className="price">{money(b.totalCents)}</span>
+                <span className="price">
+                  {money(b.totalCents)}
+                  {b.source === 'staff_manual' && <small> · {t('acct.payAtCafe')}</small>}
+                </span>
               </div>
               <h3>{b.tableLabel}</h3>
               <p className="muted">

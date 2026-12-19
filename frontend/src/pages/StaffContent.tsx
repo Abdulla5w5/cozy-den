@@ -1,6 +1,7 @@
 import { Fragment, FormEvent, useEffect, useState } from 'react';
 import { api } from '../api/client';
 import { useI18n } from '../i18n';
+import { clock12 } from '../clock12';
 import { EventItem, EventReservation, Game, kd, kdToCents, MenuItem, Promo } from '../types';
 
 
@@ -330,7 +331,7 @@ export function EventsTab() {
             <tr>
               <td>
                 {e.event_date}
-                {e.event_time ? ` ${e.event_time}` : ''}
+                {e.event_time ? ` ${clock12(e.event_time)}` : ''}
               </td>
               <td>{e.title}</td>
               <td>

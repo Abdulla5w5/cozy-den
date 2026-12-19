@@ -147,6 +147,8 @@ export interface Booking {
   durationMin: number;
   partySize: number;
   totalCents: number;
+  /** False only for a staff booking entered before prices existed. */
+  priced?: boolean;
   /** The private game host on the booking, if any: the option chosen, who was
    *  assigned, and the fee. */
   hostKind?: 'normal' | 'clocktower' | null;
@@ -171,6 +173,8 @@ export interface StaffBooking {
   /** Entered by staff after it had started. */
   enteredLate?: boolean;
   totalCents: number;
+  /** False only for a staff booking entered before prices existed. */
+  priced?: boolean;
   durationMin?: number;
   partySize?: number;
   notes?: string;

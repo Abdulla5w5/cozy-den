@@ -20,6 +20,7 @@ import { bookingAlertRecipients } from '../../notifications/staffRecipients';
 import { notifyStaff } from '../../notifications/notify';
 import { BookingChanges, CreateBookingInput, StaffCreateBookingInput } from './bookings.schema';
 import { normalizeKuwaitiPhone } from '../../utils/phone';
+import { hasPrice } from '../../utils/hasPrice';
 import { findCode, resolvePromoCode } from '../promo/codes.service';
 import { getAvailability } from '../tables/tables.service';
 import { hashRetryToken } from '../../utils/retryToken';
@@ -61,6 +62,8 @@ export interface BookingView {
   durationMin: number;
   partySize: number;
   totalCents: number;
+  /** False only for a staff booking entered before prices existed. */
+  priced: boolean;
   /** The private game host on this booking, if any, and their fee. The option
    *  is what the customer chose; the name is who was assigned. */
   hostKind: HostKind | null;
@@ -1180,6 +1183,12 @@ export async function createStaffBooking(input: StaffCreateBookingInput): Promis
     );
   }
 
+  // The café's normal price for this sitting, host included: what a customer
+  // would pay online with no code. Staff may change it on the booking later.
+  const quote = await quoteBooking(input.date, input.timeSlot, sitting.durationMin, sitting.billedSeats);
+  const hostFee = host ? hostFeeCents(host.hourlyCents, sitting.durationMin) : 0;
+  const priceCents = quote.totalCents + hostFee;
+
   const params: InsertParams = {
     tableId: input.tableId,
     date: input.date,
@@ -1190,15 +1199,15 @@ export async function createStaffBooking(input: StaffCreateBookingInput): Promis
     // Entered after it started: the group is (or was) at the table already.
     status: enteredLate ? 'arrived' : 'pending',
     source: 'staff_manual',
-    feeCents: 0,
-    totalCents: 0,
+    feeCents: priceCents,
+    totalCents: priceCents,
     durationMin: sitting.durationMin,
     partySize: sitting.partySize,
     staffNotes: input.notes,
     enteredLate,
     hostId: host?.hostId ?? null,
     hostKind: input.host?.kind ?? null,
-    hostFeeCents: host ? hostFeeCents(host.hourlyCents, sitting.durationMin) : 0,
+    hostFeeCents: hostFee,
   };
 
   // A late start must also miss any group that sat there then and has since
@@ -1247,7 +1256,7 @@ const BOOKING_SELECT = `
          t.label || CASE WHEN b.half IS NOT NULL THEN ' (shared)' ELSE '' END AS table_label,
          to_char(b.booking_date, 'YYYY-MM-DD') AS booking_date,
          b.time_slot, b.guest_name, b.guest_email, b.guest_phone, b.verification_code, b.status,
-         b.source, b.table_fee_cents, b.total_cents, b.created_at,
+         b.source, b.table_fee_cents, b.total_cents, b.created_at, b.price_edited_at,
          b.duration_min, b.party_size, b.host_fee_cents, b.host_kind, h.display_name AS host_name,
          b.checkin_token
     FROM bookings b
@@ -1273,6 +1282,7 @@ interface BookingRow {
   table_fee_cents: number;
   total_cents: number;
   created_at: Date;
+  price_edited_at: Date | null;
   duration_min: number;
   party_size: number;
 }
@@ -1336,6 +1346,7 @@ function hydrate(row: BookingRow, items: BookingItemView[]): BookingView {
     durationMin: row.duration_min,
     partySize: row.party_size,
     totalCents: row.total_cents,
+    priced: hasPrice(row.source, row.total_cents, row.price_edited_at),
     hostKind: row.host_kind,
     hostName: row.host_name,
     hostFeeCents: row.host_fee_cents,
@@ -1560,6 +1571,8 @@ export interface PriceChange {
   paidCents: number;
   /** Already taken by hand for this booking. */
   counterCents: number;
+  /** A booking staff entered: its price follows the change, and nothing was paid online. */
+  staffPriced?: boolean;
   /** Null when the booking's price code has been deleted: nothing to compare with. */
   newTotalCents: number | null;
   differenceCents: number | null;
@@ -1595,6 +1608,7 @@ async function priceChangeFor(
   after: Sitting,
   firstQuoteCents: number | null,
 ): Promise<PriceChange | null> {
+  if (row.source === 'staff_manual') return staffPriceChange(row, after);
   if (row.total_cents <= 0) return null;
   // An earlier night is a correction to the record: the guests have left, so
   // there is nothing to collect or hand back.
@@ -1617,6 +1631,63 @@ async function priceChangeFor(
     newTotalCents: row.total_cents + differenceCents,
     differenceCents,
   };
+}
+
+/**
+ * A booking staff entered is worth its price, paid at the counter. A change moves
+ * that price by what the change costs at today's rates, so a price staff set by
+ * hand keeps its difference from the normal one. Older bookings with no price
+ * (entered before prices) stay without one.
+ */
+async function staffPriceChange(row: ChangeableRow, after: Sitting): Promise<PriceChange | null> {
+  if (row.total_cents <= 0) return null;
+  const base = await quoteCurrent(row);
+  const now = await quoteBooking(row.date, after.timeSlot, after.durationMin, after.billedSeats);
+  const differenceCents = now.totalCents - base;
+  return {
+    staffPriced: true,
+    paidCents: 0,
+    counterCents: row.counter_cents,
+    newTotalCents: Math.max(0, row.total_cents + differenceCents),
+    differenceCents,
+  };
+}
+
+/**
+ * One-off: bookings staff entered in December 2026, before they carried a price,
+ * get the normal price (host included) so this month's revenue is right. Earlier
+ * months stay as they were. Safe to run at every start: a booking already priced,
+ * or whose price staff set by hand, is left alone.
+ */
+export async function priceDecemberStaffBookings(): Promise<number> {
+  const { rows } = await query<ChangeableRow & { host_fee_cents: number }>(
+    `SELECT id, table_id, to_char(booking_date, 'YYYY-MM-DD') AS date, time_slot, duration_min,
+            party_size, status, source, host_id, total_cents, promo_code, first_quote_cents,
+            counter_cents, half, entered_late, done_at, host_fee_cents
+       FROM bookings
+      WHERE source = 'staff_manual' AND total_cents = 0 AND price_edited_at IS NULL
+        AND status NOT IN ('cancelled', 'pending_payment')
+        AND booking_date >= DATE '2026-12-01' AND booking_date < DATE '2027-01-01'`,
+  );
+  let priced = 0;
+  for (const row of rows) {
+    try {
+      const price = (await quoteCurrent(row)) + row.host_fee_cents;
+      // Priced as it was read: a change saved meanwhile leaves it for the next start.
+      const { rowCount } = await query(
+        `UPDATE bookings SET total_cents = $2, table_fee_cents = $2
+          WHERE id = $1 AND source = 'staff_manual' AND total_cents = 0 AND price_edited_at IS NULL
+            AND table_id = $3 AND time_slot = $4 AND duration_min = $5 AND party_size = $6
+            AND half IS NOT DISTINCT FROM $7`,
+        [row.id, price, row.table_id, row.time_slot, row.duration_min, row.party_size, row.half],
+      );
+      priced += rowCount ?? 0;
+    } catch (err) {
+      console.error(`[staff-price] could not price booking ${row.id}`, err);
+    }
+  }
+  if (priced) console.log(`[staff-price] priced ${priced} December staff bookings`);
+  return priced;
 }
 
 /** The booking's sitting and what staff may move it to: for the change form. */
@@ -1666,6 +1737,7 @@ export async function changeBooking(id: number, changes: BookingChanges, staffId
   const { rows: before } = await query<ChangeableRow>(CHANGEABLE_SELECT, [id]);
   if (!before[0]) throw new ApiError(404, 'No booking matches.');
   const firstQuote =
+    before[0].source !== 'staff_manual' &&
     before[0].total_cents > 0 &&
     before[0].first_quote_cents === null &&
     before[0].date >= todayIso() &&
@@ -1673,6 +1745,16 @@ export async function changeBooking(id: number, changes: BookingChanges, staffId
     changeRefusal(before[0]) === null
       ? await quoteCurrent(before[0])
       : null;
+
+  // A priced staff booking's price follows the change. Pricing reads through the
+  // pool, so it is worked out first and saved with the sitting, in one statement:
+  // two changes close together then cannot leave a price for the wrong sitting.
+  let staffPrice: { sitting: Sitting; change: PriceChange } | null = null;
+  if (before[0].source === 'staff_manual' && before[0].total_cents > 0) {
+    const sitting = await resolveChanges(before[0], changes);
+    const change = await staffPriceChange(before[0], sitting);
+    if (change) staffPrice = { sitting, change };
+  }
 
   let row: ChangeableRow;
   let after: Sitting;
@@ -1699,16 +1781,41 @@ export async function changeBooking(id: number, changes: BookingChanges, staffId
       ) {
         throw new ApiError(409, 'Someone else just changed this booking. Check it and try again.');
       }
+      const b = before[0];
+      const moved =
+        locked.total_cents !== b.total_cents ||
+        locked.table_id !== b.table_id ||
+        locked.time_slot !== b.time_slot ||
+        locked.duration_min !== b.duration_min ||
+        locked.party_size !== b.party_size ||
+        locked.half !== b.half;
+      // The price was worked out from the booking as read before the lock.
+      if (locked.source === 'staff_manual' && moved) {
+        throw new ApiError(409, 'Someone else just changed this booking. Check it and try again.');
+      }
       const sitting = await resolveChanges(locked, changes, client);
+      if (
+        staffPrice &&
+        (sitting.timeSlot !== staffPrice.sitting.timeSlot ||
+          sitting.durationMin !== staffPrice.sitting.durationMin ||
+          sitting.billedSeats !== staffPrice.sitting.billedSeats)
+      ) {
+        throw new ApiError(409, 'The table changed while this was saving. Please try again.');
+      }
+      const newPrice = staffPrice ? staffPrice.change.newTotalCents : null;
       await client.query(
         `UPDATE bookings
             SET table_id = $2, time_slot = $3, duration_min = $4, party_size = $5,
                 first_quote_cents = COALESCE(first_quote_cents, $6), half = $7,
+                total_cents = COALESCE($8::int, total_cents),
+                table_fee_cents = COALESCE($8::int, table_fee_cents),
+                -- A change that brings the price to nothing is kept as decided.
+                price_edited_at = CASE WHEN $8::int = 0 THEN now() ELSE price_edited_at END,
                 -- A new start time gets a new reminder (with the right time);
                 -- SET reads the old time_slot here.
                 reminder_sent_at = CASE WHEN time_slot <> $3 THEN NULL ELSE reminder_sent_at END
           WHERE id = $1`,
-        [id, sitting.tableId, sitting.timeSlot, sitting.durationMin, sitting.partySize, firstQuote, sitting.half],
+        [id, sitting.tableId, sitting.timeSlot, sitting.durationMin, sitting.partySize, firstQuote, sitting.half, newPrice],
       );
       return { row: locked, after: sitting };
     }));
@@ -1728,6 +1835,12 @@ export async function changeBooking(id: number, changes: BookingChanges, staffId
       `half ${row.half ?? 'whole'}->${after.half ?? 'whole'}`,
   );
   // The change is saved by now: a failure from here on must not report otherwise.
+  if (staffPrice) {
+    console.log(`[booking-change] booking=${id} price ${row.total_cents}->${staffPrice.change.newTotalCents}`);
+    return { priceChange: staffPrice.change };
+  }
+  // A staff booking with no price (older, or made free) keeps it.
+  if (row.source === 'staff_manual') return { priceChange: null };
   try {
     return { priceChange: await priceChangeFor(row, after, row.first_quote_cents ?? firstQuote) };
   } catch (err) {

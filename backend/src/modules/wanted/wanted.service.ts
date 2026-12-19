@@ -6,7 +6,7 @@ import { ApiError } from '../../middleware/error';
 import { isRealDate } from '../../utils/dates';
 import { isValidDuration, isValidStart, slotStartsAt } from '../../utils/slots';
 import { announceDecision, announceLatePayment, announceMovedToBuyer } from './wanted.notices';
-import { assignTable } from './wanted.tables';
+import { assignTable, HOST_REQUIRED, isHostRequiredName } from './wanted.tables';
 
 /**
  * The Wanted Board.
@@ -70,6 +70,12 @@ export interface PublicPost {
   imageUrl: string | null;
   /** The poster's chosen username, on posts that show it. */
   postedBy: string | null;
+  /** The Game Master hosting the session, by the name they go by at the café. */
+  hostName: string | null;
+  /** The Game Master posted it and hosts it themselves. */
+  hostIsPoster: boolean;
+  /** A game that is never run without a Game Master (Blood on the Clocktower). */
+  hostRequired: boolean;
   preferredDays: number[];
   status: PostStatus;
   interestCount: number;
@@ -89,6 +95,8 @@ export interface CreatePostInput {
   /** HH:MM, one of the café's start times. */
   startTime: string;
   acknowledgmentConfirmed: boolean;
+  /** A Game Master posting a session they will host themselves. */
+  asHost?: boolean;
 }
 
 // Public projection. Deliberately selects no identity beyond the username.
@@ -101,9 +109,12 @@ const PUBLIC_SELECT = `
          p.preferred_days, p.session_date, p.status, p.created_at,
          p.start_time, ${STARTED} AS started, g.image_url,
          p.posted_by, ${ENDED} AS ended,
+         gm.display_name AS host_name, p.hosted_by_poster,
+         ${HOST_REQUIRED('g.title')} AS host_required,
          (SELECT count(*) FROM wanted_post_interests i WHERE i.post_id = p.id) AS interest_count
     FROM wanted_posts p
-    LEFT JOIN games g ON g.id = p.game_id`;
+    LEFT JOIN games g ON g.id = p.game_id
+    LEFT JOIN hosts gm ON gm.user_id = p.host_id`;
 
 interface PublicRow {
   id: number;
@@ -121,6 +132,9 @@ interface PublicRow {
   ended: boolean;
   image_url: string | null;
   posted_by: string | null;
+  host_name: string | null;
+  hosted_by_poster: boolean;
+  host_required: boolean;
   status: PostStatus;
   created_at: Date;
   interest_count: string;
@@ -167,6 +181,10 @@ function toPublic(r: PublicRow, rates: Rates, overrides: Map<string, number>): P
     ended: r.ended,
     imageUrl: r.image_url,
     postedBy: r.posted_by,
+    hostName: r.host_name,
+    // A Game Master who posted it and has since left the café no longer hosts it.
+    hostIsPoster: r.hosted_by_poster && r.host_name !== null,
+    hostRequired: r.host_required,
     preferredDays: r.preferred_days,
     status: r.status,
     interestCount: Number(r.interest_count),
@@ -207,9 +225,25 @@ export async function createPost(memberId: number, input: CreatePostInput): Prom
   if (!input.gameId && !input.gameName?.trim()) {
     throw new ApiError(400, 'Pick a game from the library or type its name.');
   }
+  // A Game Master is linked to the library game, so this one must come from the list.
+  if (!input.gameId && isHostRequiredName(input.gameName ?? '')) {
+    throw new ApiError(400, 'Pick Blood on the Clocktower from the game list, so a Game Master can be added.');
+  }
   if (input.gameId) {
     const { rows } = await query('SELECT id FROM games WHERE id = $1', [input.gameId]);
     if (!rows[0]) throw new ApiError(404, 'That game is not in the library.');
+  }
+  // A Game Master hosting it themselves: only a game they are set up to host.
+  // They lead it, so they are not one of the players and pay nothing.
+  if (input.asHost === true) {
+    if (!input.gameId) throw new ApiError(400, 'Pick the game from the library to host it.');
+    const { rows } = await query<{ can: boolean }>(
+      `SELECT EXISTS (SELECT 1 FROM host_games hg WHERE hg.host_id = h.user_id AND hg.game_id = $2) AS can
+         FROM hosts h WHERE h.user_id = $1 AND h.is_active`,
+      [memberId, input.gameId],
+    );
+    if (!rows[0]) throw new ApiError(403, 'Only a Game Master can host a session.');
+    if (!rows[0].can) throw new ApiError(400, 'You are not set up to host this game. Ask the café to add it.');
   }
 
   const { rows: poster } = await query<{ username: string | null }>(
@@ -222,8 +256,8 @@ export async function createPost(memberId: number, input: CreatePostInput): Prom
     `INSERT INTO wanted_posts
        (member_id, game_id, game_name, min_players, max_players,
         session_type, preferred_days, session_date,
-        acknowledgment_confirmed, duration_min, start_time, posted_by)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,TRUE,$9,$10,$11)
+        acknowledgment_confirmed, duration_min, start_time, posted_by, host_id, hosted_by_poster)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,TRUE,$9,$10,$11,$12,$13)
      RETURNING id`,
     [
       memberId,
@@ -239,6 +273,8 @@ export async function createPost(memberId: number, input: CreatePostInput): Prom
       durationMin,
       input.startTime,
       poster[0].username,
+      input.asHost === true ? memberId : null,
+      input.asHost === true,
     ],
   );
   const post = await getPublicPost(rows[0].id);
@@ -392,6 +428,8 @@ export interface StaffPost extends PublicPost {
   /** The table the session holds, if staff have chosen one. */
   tableId: number | null;
   tableLabel: string | null;
+  /** The Game Master, whose time is held with the table. */
+  hostId: number | null;
 }
 
 /** Full detail including identities — staff routes only. */
@@ -402,6 +440,7 @@ export async function listPostsForStaff(status?: PostStatus): Promise<StaffPost[
       cancel_note: string | null;
       table_id: number | null;
       table_label: string | null;
+      host_id: number | null;
     }
   >(
     `SELECT p.id, p.game_id, COALESCE(g.title, p.game_name) AS game_title,
@@ -415,10 +454,13 @@ export async function listPostsForStaff(status?: PostStatus): Promise<StaffPost[
             (SELECT count(*) FROM wanted_post_interests i WHERE i.post_id = p.id)
               AS interest_count,
             u.name AS poster_name, u.email AS poster_email, p.cancel_note,
-            p.table_id, tb.label AS table_label
+            p.table_id, tb.label AS table_label,
+            p.host_id, gm.display_name AS host_name, p.hosted_by_poster,
+            ${HOST_REQUIRED('g.title')} AS host_required
        FROM wanted_posts p
        LEFT JOIN games g ON g.id = p.game_id
        LEFT JOIN tables tb ON tb.id = p.table_id
+       LEFT JOIN hosts gm ON gm.user_id = p.host_id
        JOIN users u ON u.id = p.member_id
       WHERE ($1::text IS NULL OR p.status = $1)
       ORDER BY CASE p.status WHEN 'pending' THEN 0 WHEN 'open' THEN 1 ELSE 2 END,
@@ -495,6 +537,7 @@ export async function listPostsForStaff(status?: PostStatus): Promise<StaffPost[
     cancelNote: r.cancel_note,
     tableId: r.table_id,
     tableLabel: r.table_label,
+    hostId: r.host_id,
   }));
 }
 
@@ -507,6 +550,7 @@ export async function moderatePost(
   id: number,
   decision: 'approve' | 'reject',
   tableId: number | null = null,
+  hostId?: number | null,
 ): Promise<PublicPost> {
   const next: PostStatus = decision === 'approve' ? 'open' : 'rejected';
   // A session that has already begun cannot be published, only rejected.
@@ -516,8 +560,10 @@ export async function moderatePost(
         WHERE p.id = $1 AND p.status = 'pending' AND ($2 = 'rejected' OR NOT ${STARTED})`,
       [id, next],
     );
-    if (done.rowCount && decision === 'approve' && tableId !== null) {
-      await assignTable(client, id, tableId);
+    // Its table and Game Master, checked with it: a session that must have a
+    // host, or whose poster hosts it, cannot go up without them.
+    if (done.rowCount && decision === 'approve') {
+      await assignTable(client, id, tableId, hostId);
     }
     return done.rowCount;
   });
@@ -713,9 +759,10 @@ export async function holdSeats(
       expired: boolean;
       start_time: string | null;
       change_no: number;
+      host_id: number | null;
     }>(
       `SELECT p.status, p.duration_min, p.preferred_days, p.session_date, p.max_players,
-              p.start_time, p.change_no,
+              p.start_time, p.change_no, p.host_id,
               ${STARTED} AS expired
          FROM wanted_posts p WHERE p.id = $1 FOR UPDATE`,
       [postId],
@@ -724,6 +771,10 @@ export async function holdSeats(
     if (!post) throw new ApiError(404, 'Post not found.');
     if (post.expired) throw new ApiError(409, 'This session has already started or passed.');
     if (post.status !== 'open') throw new ApiError(409, 'This listing is not taking players.');
+    // The Game Master leads the session: they are not one of its players.
+    if (post.host_id !== null && post.host_id === memberId) {
+      throw new ApiError(409, 'You are hosting this session, so you do not need a seat.');
+    }
 
     const { rows: takenRows } = await client.query<{ taken: string }>(
       `SELECT COALESCE(sum(seats), 0)::text AS taken

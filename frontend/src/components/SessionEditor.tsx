@@ -2,6 +2,7 @@ import { FormEvent, useEffect, useState } from 'react';
 import { api } from '../api/client';
 import { formatDay } from '../formatDay';
 import { useI18n } from '../i18n';
+import { clock12 } from '../clock12';
 import { SESSION_LENGTHS, startsFor } from '../sessionTimes';
 
 /** The service night running now in Kuwait (it rolls over at 14:00). */
@@ -24,7 +25,7 @@ function useWhen() {
   const { t, lang } = useI18n();
   return (night: string | null, start: string | null) =>
     night
-      ? `${formatDay(night, lang)}${start ? ` \u2066${start}\u2069` : ''}${
+      ? `${formatDay(night, lang)}${start ? ` \u2068${clock12(start)}\u2069` : ''}${
           start && Number(start.slice(0, 2)) < 14 ? ` (${t('wb.afterMidnight')})` : ''
         }`
       : t('wb.timeToArrange');
@@ -122,7 +123,7 @@ export function EditSession({
           <option value="">{t('wb.pickTime')}</option>
           {starts.map((s) => (
             <option key={s} value={s}>
-              {Number(s.slice(0, 2)) < 14 ? `${s} (${t('wb.afterMidnight')})` : s}
+              {Number(s.slice(0, 2)) < 14 ? `${clock12(s)} (${t('wb.afterMidnight')})` : clock12(s)}
             </option>
           ))}
         </select>
@@ -250,6 +251,21 @@ interface PostTable {
   current: boolean;
 }
 
+interface PostHost {
+  id: number;
+  name: string;
+  canHost: boolean;
+  free: boolean;
+  inWindow: boolean;
+  current: boolean;
+}
+
+interface PostHosts {
+  hosts: PostHost[];
+  hostRequired: boolean;
+  hostedByPoster: boolean;
+}
+
 /**
  * Staff choose the table a Wanted Board session holds: as they approve it, or
  * later (change it, or clear it). Only tables that seat the maximum and are free
@@ -273,6 +289,9 @@ export function ChooseTable({
   const { t } = useI18n();
   const [tables, setTables] = useState<PostTable[] | null>(null);
   const [choice, setChoice] = useState<string>('');
+  const [hosts, setHosts] = useState<PostHosts | null>(null);
+  const [hostChoice, setHostChoice] = useState<string>('');
+  const [hostsFailed, setHostsFailed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -280,17 +299,29 @@ export function ChooseTable({
   useEffect(() => {
     let active = true;
     setFailed(false);
-    api
-      .get<{ tables: PostTable[] }>(`/staff/wanted/${postId}/tables`)
-      .then((r) => {
+    Promise.allSettled([
+      api.get<{ tables: PostTable[] }>(`/staff/wanted/${postId}/tables`),
+      api.get<PostHosts>(`/staff/wanted/${postId}/hosts`),
+    ])
+      .then(([tr, hr]) => {
         if (!active) return;
+        if (tr.status === 'rejected') return setFailed(true);
+        const r = tr.value;
         setTables(r.tables);
         // The table it holds now, else the smallest free one that fits.
         const cur = r.tables.find((x) => x.current);
         const first = r.tables.find((x) => x.free && x.fits);
         setChoice(String(cur?.id ?? (mode === 'approve' ? first?.id ?? '' : '')));
-      })
-      .catch(() => active && setFailed(true));
+        // The table can still be chosen if the Game Masters did not load; the
+        // host is then left as it is.
+        setHostsFailed(hr.status === 'rejected');
+        if (hr.status === 'fulfilled') {
+          setHosts(hr.value);
+          setHostChoice(String(hr.value.hosts.find((x) => x.current)?.id ?? ''));
+        } else {
+          setHosts(null);
+        }
+      });
     return () => {
       active = false;
     };
@@ -299,14 +330,22 @@ export function ChooseTable({
   async function save(e: FormEvent) {
     e.preventDefault();
     setError(null);
-    setBusy(true);
     const tableId = choice === '' ? null : Number(choice);
+    // A Game Master who posted it hosts it, and one not loaded is left alone:
+    // either way the host is kept as it is.
+    const hostId = !hosts || hosts.hostedByPoster ? undefined : hostChoice === '' ? null : Number(hostChoice);
+    if (hostId != null && tableId === null) {
+      setError(t('staff.wbHostNeedsTable'));
+      return;
+    }
+    const host = hostId === undefined ? {} : { hostId };
+    setBusy(true);
     try {
       if (mode === 'approve') {
-        await api.post(`/staff/wanted/${postId}/moderate`, { decision: 'approve', tableId });
+        await api.post(`/staff/wanted/${postId}/moderate`, { decision: 'approve', tableId, ...host });
         onDone(t('staff.wbApproved'));
       } else {
-        await api.put(`/staff/wanted/${postId}/table`, { tableId });
+        await api.put(`/staff/wanted/${postId}/table`, { tableId, ...host });
         onDone(t(tableId === null ? 'staff.wbTableCleared' : 'staff.wbTableSaved'));
       }
     } catch (err) {
@@ -331,7 +370,12 @@ export function ChooseTable({
           <label className="field">
             {t('staff.wbTable')}
             <select value={choice} onChange={(e) => setChoice(e.target.value)}>
-              <option value="">{t(mode === 'approve' ? 'staff.wbTableLater' : 'staff.wbTableNone')}</option>
+              <option
+                value=""
+                disabled={!!hosts && (hosts.hostRequired || (hosts.hostedByPoster && hosts.hosts.some((x) => x.current)) || hostChoice !== '')}
+              >
+                {t(mode === 'approve' ? 'staff.wbTableLater' : 'staff.wbTableNone')}
+              </option>
               {tables.map((x) => {
                 const ok = x.fits && (x.free || x.current);
                 return (
@@ -344,6 +388,37 @@ export function ChooseTable({
             </select>
           </label>
           <p className="muted">{t('staff.wbTableHint')}</p>
+          {hostsFailed && <p className="wb-error">{t('staff.wbHostLoadFailed')}</p>}
+          {hosts && hosts.hostedByPoster ? (
+            <p>
+              {t('staff.wbHost')}:{' '}
+              <bdi>{hosts.hosts.find((x) => x.current)?.name ?? '—'}</bdi> ({t('staff.wbHostPoster')})
+            </p>
+          ) : hosts && (hosts.hosts.length > 0 || hosts.hostRequired) ? (
+            <>
+              <label className="field">
+                {t('staff.wbHost')}
+                <select value={hostChoice} onChange={(e) => setHostChoice(e.target.value)}>
+                  <option value="">{t(hosts.hostRequired ? 'staff.wbHostPick' : 'staff.wbHostNone')}</option>
+                  {hosts.hosts.map((x) => (
+                    <option key={x.id} value={x.id} disabled={!x.current && (!x.free || !x.canHost)}>
+                      {x.name}
+                      {!x.free ? ` · ${t('staff.wbHostBusy')}` : !x.inWindow ? ` · ${t('staff.wbHostNoWindow')}` : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <p className="muted">
+                {t(
+                  hosts.hostRequired && hosts.hosts.length === 0
+                    ? 'staff.wbHostNoneSetUp'
+                    : hosts.hostRequired
+                      ? 'staff.wbHostRequired'
+                      : 'staff.wbHostHint',
+                )}
+              </p>
+            </>
+          ) : null}
         </>
       )}
       {error && (

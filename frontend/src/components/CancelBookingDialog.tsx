@@ -148,7 +148,7 @@ export function CancelBookingDialog({
           {preview ? <>: <bdi>{preview.guestName}</bdi></> : null}
         </h3>
         <p className="muted">
-          {table} · {date} <bdi dir="ltr">{time}</bdi>
+          {table} · {date} <bdi>{time}</bdi>
         </p>
         {!preview && !error && <p>{t('loading')}</p>}
         {preview && (

@@ -39,6 +39,8 @@ export interface WantedMember {
   subscribed: boolean;
   /** Alerts are emailed only to a confirmed address; the bell always works. */
   emailVerified: boolean;
+  /** For a Game Master: the games they can host, so they can post one as host. */
+  hostGameIds: number[];
 }
 
 export async function getWantedMember(userId: number): Promise<WantedMember> {
@@ -48,10 +50,16 @@ export async function getWantedMember(userId: number): Promise<WantedMember> {
     email_verified: boolean;
   }>('SELECT username, wanted_alerts, email_verified FROM users WHERE id = $1', [userId]);
   if (!rows[0]) throw new ApiError(404, 'Account not found.');
+  const { rows: games } = await query<{ game_id: number }>(
+    `SELECT hg.game_id FROM host_games hg JOIN hosts h ON h.user_id = hg.host_id
+      WHERE hg.host_id = $1 AND h.is_active`,
+    [userId],
+  );
   return {
     username: rows[0].username,
     subscribed: rows[0].wanted_alerts,
     emailVerified: rows[0].email_verified,
+    hostGameIds: games.map((g) => g.game_id),
   };
 }
 

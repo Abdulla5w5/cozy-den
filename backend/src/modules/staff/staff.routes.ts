@@ -13,6 +13,7 @@ import {
   setBookingRefunded,
   setBookingNotes,
   setCounterMoney,
+  setBookingPrice,
 } from './staff.service';
 import { getCustomers, getMonthlyAnalytics } from './analytics.service';
 import { listTeam, grantStaff, revokeStaff, grantAdmin, revokeAdmin } from './team.service';
@@ -24,7 +25,7 @@ import {
 } from '../support/support.service';
 import { deletePost, listPostsForStaff, moderatePost, type PostStatus } from '../wanted/wanted.service';
 import { cancelSession, changeSession, setSeatRefunded } from '../wanted/wanted.staff';
-import { listTablesForPost, setPostTable } from '../wanted/wanted.tables';
+import { listHostsForPost, listTablesForPost, setPostTable } from '../wanted/wanted.tables';
 import { setReviewed } from '../support/support.service';
 import {
   deleteOverride,
@@ -46,6 +47,7 @@ import {
 import {
   changeBookingSchema,
   counterMoneySchema,
+  bookingPriceSchema,
   staffCreateBookingSchema,
   staffNotesSchema,
 } from '../bookings/bookings.schema';
@@ -161,6 +163,27 @@ staffRouter.put(
       await setCounterMoney(
         Number(req.params.id),
         req.body.counterCents,
+        req.body.expectedCents,
+        req.user!.sub,
+      );
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+// PUT /api/staff/bookings/:id/price — the price of a booking staff entered.
+staffRouter.put(
+  '/bookings/:id/price',
+  requireStaff,
+  validate(idParam, 'params'),
+  validate(bookingPriceSchema),
+  async (req, res, next) => {
+    try {
+      await setBookingPrice(
+        Number(req.params.id),
+        req.body.priceCents,
         req.body.expectedCents,
         req.user!.sub,
       );
@@ -483,6 +506,8 @@ const decisionSchema = z.object({
   decision: z.enum(['approve', 'reject']),
   // The table to hold for the session, chosen as it is approved.
   tableId: z.number().int().positive().max(2147483647).nullable().optional(),
+  // Its Game Master, held with the table. Left out: keep the one it has.
+  hostId: z.number().int().positive().max(2147483647).nullable().optional(),
 });
 
 // POST /api/staff/wanted/:id/moderate — publish a pending post, or reject it.
@@ -493,7 +518,9 @@ staffRouter.post(
   validate(decisionSchema),
   async (req, res, next) => {
     try {
-      res.json({ post: await moderatePost(Number(req.params.id), req.body.decision, req.body.tableId ?? null) });
+      res.json({
+        post: await moderatePost(Number(req.params.id), req.body.decision, req.body.tableId ?? null, req.body.hostId),
+      });
     } catch (err) {
       next(err);
     }
@@ -595,7 +622,23 @@ staffRouter.get(
 
 const postTableSchema = z.object({
   tableId: z.number().int().positive().max(2147483647).nullable(),
+  hostId: z.number().int().positive().max(2147483647).nullable().optional(),
 });
+
+// GET /api/staff/wanted/:id/hosts — Game Masters for the session's game.
+staffRouter.get(
+  '/wanted/:id/hosts',
+  requireStaff,
+  validate(idParam, 'params'),
+  async (req, res, next) => {
+    try {
+      res.set('Cache-Control', 'no-store');
+      res.json(await listHostsForPost(Number(req.params.id)));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
 
 // PUT /api/staff/wanted/:id/table — choose, change or clear the table of a session.
 staffRouter.put(
@@ -605,7 +648,7 @@ staffRouter.put(
   validate(postTableSchema),
   async (req, res, next) => {
     try {
-      await setPostTable(Number(req.params.id), req.body.tableId);
+      await setPostTable(Number(req.params.id), req.body.tableId, req.body.hostId);
       res.json({ ok: true });
     } catch (err) {
       next(err);

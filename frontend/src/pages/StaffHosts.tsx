@@ -1,6 +1,7 @@
 import { FormEvent, useEffect, useState } from 'react';
 import { api, ApiError } from '../api/client';
 import { useI18n } from '../i18n';
+import { clock12 } from '../clock12';
 import { LoadFailed } from './WantedBoard';
 
 /**
@@ -138,7 +139,7 @@ function HostTimes({ host, onClose }: { host: Host; onClose: () => void }) {
           <select value={start} onChange={(e) => setStart(e.target.value)}>
             {STARTS.map((v) => (
               <option key={v} value={v}>
-                {v}
+                {clock12(v)}
               </option>
             ))}
           </select>
@@ -148,7 +149,7 @@ function HostTimes({ host, onClose }: { host: Host; onClose: () => void }) {
           <select value={endValue} onChange={(e) => setEnd(e.target.value)}>
             {ends.map((v) => (
               <option key={v} value={v}>
-                {v}
+                {clock12(v)}
               </option>
             ))}
           </select>
@@ -164,7 +165,7 @@ function HostTimes({ host, onClose }: { host: Host; onClose: () => void }) {
           {times.map((w) => (
             <li key={w.id}>
               <span>
-                <strong>{day(w.date)}</strong> · {w.timeSlot}–{fmt(toMin(w.timeSlot) + w.durationMin)}
+                <strong>{day(w.date)}</strong> · {clock12(w.timeSlot)}–{clock12(fmt(toMin(w.timeSlot) + w.durationMin))}
                 {w.booked && <span className="tag">{t('sh.hasBooking')}</span>}
               </span>
               <button type="button" className="link danger" onClick={() => remove(w)}>
@@ -388,7 +389,7 @@ export function StaffHosts() {
           <ul>
             {upcoming.sessions.map((u) => (
               <li key={`${u.date}${u.timeSlot}`}>
-                {u.date} {u.timeSlot} · {u.tableLabel} · {u.groupName}
+                {u.date} {clock12(u.timeSlot)} · {u.tableLabel} · {u.groupName}
                 {u.groupPhone ? ` · ${u.groupPhone}` : ''}
               </li>
             ))}

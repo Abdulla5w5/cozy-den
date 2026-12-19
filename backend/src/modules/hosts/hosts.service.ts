@@ -289,7 +289,8 @@ export async function hostEarnings(month: string): Promise<HostEarnings[]> {
             COALESCE(sum(b.host_fee_cents) FILTER (WHERE b.source <> 'staff_manual'), 0)::int AS online,
             COALESCE(sum(b.host_fee_cents) FILTER (WHERE b.source = 'staff_manual'), 0)::int AS counter
        FROM bookings b JOIN hosts h ON h.user_id = b.host_id
-      WHERE b.status NOT IN ('cancelled', 'pending_payment')
+      -- Wanted Board sessions carry no host fee yet, so they stay out of pay.
+      WHERE b.status NOT IN ('cancelled', 'pending_payment') AND b.source <> 'event'
         AND b.booking_date >= ($1 || '-01')::date
         AND b.booking_date < ($1 || '-01')::date + interval '1 month'
       GROUP BY h.user_id, h.display_name
@@ -358,6 +359,8 @@ export interface HostSession {
   partySize: number;
   status: string;
   feeCents: number;
+  /** A Wanted Board session: its players book seats, and no host fee is set yet. */
+  wanted?: boolean;
 }
 
 export async function getMySchedule(hostId: number): Promise<{
@@ -395,9 +398,16 @@ export async function getMySchedule(hostId: number): Promise<{
     party_size: number;
     status: string;
     host_fee_cents: number;
+    wanted: boolean;
   }>(
+    // A Wanted Board session's hold is not a group: its players are the seats taken.
     `SELECT b.id, to_char(b.booking_date, 'YYYY-MM-DD') AS d, b.time_slot, b.duration_min,
-            t.label, b.guest_name, b.guest_phone, b.party_size, b.status, b.host_fee_cents
+            t.label, b.guest_name, b.guest_phone,
+            CASE WHEN b.wanted_post_id IS NULL THEN b.party_size
+                 ELSE (SELECT COALESCE(sum(s.seats), 0)::int FROM wanted_post_seats s
+                        WHERE s.post_id = b.wanted_post_id AND s.payment_state <> 'released') END
+              AS party_size,
+            b.status, b.host_fee_cents, b.wanted_post_id IS NOT NULL AS wanted
        FROM bookings b JOIN tables t ON t.id = b.table_id
       WHERE b.host_id = $1 AND b.status NOT IN ('cancelled', 'pending_payment')
         AND b.booking_date >= current_date - 1
@@ -423,6 +433,7 @@ export async function getMySchedule(hostId: number): Promise<{
       partySize: s.party_size,
       status: s.status,
       feeCents: s.host_fee_cents,
+      wanted: s.wanted,
     })),
   };
 }

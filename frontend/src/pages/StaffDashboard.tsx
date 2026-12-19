@@ -9,6 +9,7 @@ import { SupportTab } from './StaffSupport';
 import { StaffWanted } from './StaffWanted';
 import { CancelBookingDialog } from '../components/CancelBookingDialog';
 import { RefundList } from '../components/RefundList';
+import { clock12, clock12FromMinutes } from '../clock12';
 import { StaffPricing } from './StaffPricing';
 import { StaffHosts } from './StaffHosts';
 import { CafeFloorPlan, FloorTable } from '../components/CafeFloorPlan';
@@ -193,6 +194,15 @@ function TodayTab() {
     recorded?: boolean;
   } | null>(null);
   const [collectOpen, setCollectOpen] = useState<number | null>(null);
+  // A booking's options show only once it is tapped, so the list stays short.
+  const [optionsOpen, setOptionsOpen] = useState<number | null>(null);
+  // On a phone the list scrolls sideways: bring the opened options into view.
+  useEffect(() => {
+    if (optionsOpen === null) return;
+    document
+      .querySelector(`[data-options-for="${optionsOpen}"]`)
+      ?.scrollIntoView({ block: 'nearest', inline: 'start', behavior: 'smooth' });
+  }, [optionsOpen]);
   // Unsaved notes, by booking. They outlive the box: it closes, the filter
   // changes, or the booking moves from Upcoming to Now while someone is typing.
   const noteDrafts = useRef(new Map<number, NoteDraft>());
@@ -393,6 +403,7 @@ function TodayTab() {
             <CounterMoney
               bookingId={noticeBooking.id}
               saved={noticeBooking.counterCents ?? 0}
+              priceCents={noticeBooking.source === 'staff_manual' && noticeBooking.priced ? noticeBooking.totalCents : null}
               onRecorded={onMoneyRecorded}
               onRefresh={fetchBookings}
             />
@@ -444,8 +455,16 @@ function TodayTab() {
           )}
           {shown.map((b) => (
             <Fragment key={b.id}>
-            <tr>
-              <td>{b.timeSlot}</td>
+            <tr
+              className={`booking-row ${optionsOpen === b.id ? 'is-open' : ''}`}
+              onClick={(e) => {
+                if ((e.target as HTMLElement).closest('a, button')) return;
+                // Selecting a name or code to copy it is not a tap on the row.
+                if (window.getSelection()?.toString()) return;
+                setOptionsOpen(optionsOpen === b.id ? null : b.id);
+              }}
+            >
+              <td className="nowrap">{clock12(b.timeSlot)}</td>
               {/* Older rows predate these columns; show a dash, not "NaN". */}
               <td>{b.durationMin ? `${b.durationMin / 60}h` : '—'}</td>
               <td>
@@ -476,9 +495,20 @@ function TodayTab() {
               </td>
               <td>
                 {money(b.totalCents)}
+                {b.source === 'staff_manual' && b.totalCents > (b.counterCents ?? 0) && b.status !== 'cancelled' && (
+                  <div className="counter-money-tag owed">
+                    {t('staff.toCollect', { amount: money(b.totalCents - (b.counterCents ?? 0)) })}
+                  </div>
+                )}
                 {!!b.counterCents && (
                   <div className="counter-money-tag">
-                    {t(b.counterCents < 0 ? 'staff.counterTagBack' : 'staff.counterTag', {
+                    {t(
+                      b.counterCents < 0
+                        ? 'staff.counterTagBack'
+                        : b.source === 'staff_manual' && b.priced
+                          ? 'staff.counterTagTaken'
+                          : 'staff.counterTag',
+                      {
                       amount: money(Math.abs(b.counterCents)),
                     })}
                   </div>
@@ -488,6 +518,24 @@ function TodayTab() {
                 <span className={`status ${b.status}`}>{t(`status.${b.status}`)}</span>
               </td>
               <td>
+                <button
+                  type="button"
+                  className="link row-options-toggle"
+                  aria-expanded={optionsOpen === b.id}
+                  onClick={() => setOptionsOpen(optionsOpen === b.id ? null : b.id)}
+                >
+                  {t('staff.optionsBtn')}
+                  {(noteDrafts.current.has(b.id) || counterDrafts.has(b.id)) && (
+                    <span className="row-options-dot" aria-hidden="true" />
+                  )}
+                  <span aria-hidden="true"> {optionsOpen === b.id ? '▴' : '▾'}</span>
+                </button>
+              </td>
+            </tr>
+            {optionsOpen === b.id && (
+              <tr className="booking-options-row">
+                <td colSpan={11}>
+                  <div className="booking-options" data-options-for={b.id}>
                 {b.status === 'pending' && (
                   <button className="link" onClick={() => act(`/staff/bookings/${b.id}/confirm`)}>
                     {t('staff.confirmBtn')}
@@ -547,21 +595,24 @@ function TodayTab() {
                       ? t('staff.notesHas')
                       : t('staff.notes')}
                 </button>
-              </td>
-            </tr>
-            {collectOpen === b.id && canCollect(b) && (
+                  </div>
+                </td>
+              </tr>
+            )}
+            {optionsOpen === b.id && collectOpen === b.id && canCollect(b) && (
               <tr className="booking-notes-row">
                 <td colSpan={11}>
                   <CounterMoney
                     bookingId={b.id}
                     saved={b.counterCents ?? 0}
+                    priceCents={b.source === 'staff_manual' && b.priced ? b.totalCents : null}
                     onRecorded={onMoneyRecorded}
                     onRefresh={fetchBookings}
                   />
                 </td>
               </tr>
             )}
-            {changeOpen === b.id && canEdit(b, date) && (
+            {optionsOpen === b.id && changeOpen === b.id && canEdit(b, date) && (
               <tr className="booking-notes-row">
                 <td colSpan={11}>
                   <ChangeBooking
@@ -578,7 +629,7 @@ function TodayTab() {
                 </td>
               </tr>
             )}
-            {notesOpen === b.id && (
+            {optionsOpen === b.id && notesOpen === b.id && (
               <tr className="booking-notes-row">
                 <td colSpan={11}>
                   <BookingNotes
@@ -602,7 +653,7 @@ function TodayTab() {
           bookingId={cancelling.id}
           table={cancelling.tableLabel}
           date={date}
-          time={cancelling.timeSlot}
+          time={clock12(cancelling.timeSlot)}
           onClose={() => setCancelling(null)}
           onDone={() => {
             setCancelling(null);
@@ -637,24 +688,139 @@ function parseCounterAmount(typed: string): number | null {
 }
 
 /**
+ * The price of a booking staff entered: the café's normal price, worked out when
+ * it was saved. It is what the booking counts for in revenue, however it is paid.
+ * Staff change it for a discount or a mistake; the server refuses if it moved.
+ */
+function BookingPrice({
+  bookingId,
+  saved,
+  onRefresh,
+}: {
+  bookingId: number;
+  saved: number;
+  onRefresh: () => void;
+}) {
+  const { t, money } = useI18n();
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState('');
+  // The price the edit started from: one changed meanwhile must not be overwritten.
+  const [base, setBase] = useState(saved);
+  const openButton = useRef<HTMLButtonElement>(null);
+  const wasEditing = useRef(false);
+  // Closing the field hands focus back to the button that opened it.
+  useEffect(() => {
+    if (wasEditing.current && !editing) openButton.current?.focus();
+    wasEditing.current = editing;
+  }, [editing]);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const typed = parseCounterAmount(text);
+  const valid = typed !== null && typed >= 0 && typed <= 1000000;
+
+  async function save() {
+    if (!valid || typed === base) return;
+    setBusy(true);
+    setMessage(null);
+    try {
+      await api.put(`/staff/bookings/${bookingId}/price`, { priceCents: typed, expectedCents: base });
+      setEditing(false);
+      setMessage({ ok: true, text: t('staff.priceSaved') });
+    } catch (e) {
+      setMessage({ ok: false, text: e instanceof Error ? e.message : t('staff.counterFailed') });
+    } finally {
+      setBusy(false);
+      onRefresh();
+    }
+  }
+
+  return (
+    <div className="booking-price">
+      <strong>{t('staff.priceIs', { amount: money(saved) })}</strong>{' '}
+      {!editing ? (
+        <button
+          ref={openButton}
+          type="button"
+          className="link"
+          onClick={() => {
+            setBase(saved);
+            setText((saved / 100).toFixed(2));
+            setMessage(null);
+            setEditing(true);
+          }}
+        >
+          {t('staff.priceChange')}
+        </button>
+      ) : (
+        <>
+          <label className="field">
+            {t('staff.priceLabel')}
+            <input
+              inputMode="decimal"
+              dir="ltr"
+              autoFocus
+              value={text}
+              readOnly={busy}
+              aria-invalid={text.trim() !== '' && !valid}
+              onChange={(e) => {
+                setText(e.target.value);
+                setMessage(null);
+              }}
+            />
+          </label>
+          <div className="booking-notes-actions">
+            <button type="button" className="link" disabled={busy || !valid || typed === base} onClick={save}>
+              {busy ? t('bk.processing') : t('staff.priceSave')}
+            </button>
+            <button type="button" className="link" disabled={busy} onClick={() => setEditing(false)}>
+              {t('staff.wbBack')}
+            </button>
+            {text.trim() !== '' && !valid && <small className="is-error">{t('staff.cancelBadAmount')}</small>}
+          </div>
+        </>
+      )}
+      {message && (
+        <small className={message.ok ? 'muted' : 'is-error'} role={message.ok ? 'status' : 'alert'}>
+          {message.text}
+        </small>
+      )}
+      <small className="muted">{t('staff.priceHint')}</small>
+    </div>
+  );
+}
+
+/**
  * Money taken by hand for a booking. Nothing here touches a card or the gateway:
  * staff enter what they just took, it is added to the booking's running total,
  * and that counts towards revenue. A minus takes money back off, for cash handed
  * back or a mistake. The server refuses if the total moved since this was drawn.
  */
+/** Amounts typed into a booking's cash box and not saved yet, by booking. */
+const counterDrafts = new Map<number, string>();
+
 function CounterMoney({
   bookingId,
   saved,
+  priceCents,
   onRecorded,
   onRefresh,
 }: {
   bookingId: number;
   saved: number;
+  /** A booking staff entered: its price, paid at the counter. Null for online ones. */
+  priceCents: number | null;
   onRecorded: (bookingId: number) => void;
   onRefresh: () => void;
 }) {
   const { t, money } = useI18n();
-  const [text, setText] = useState('');
+  // What was typed survives the booking's options being closed and reopened.
+  const [text, setTextState] = useState(() => counterDrafts.get(bookingId) ?? '');
+  const setText = (v: string) => {
+    if (v.trim()) counterDrafts.set(bookingId, v);
+    else counterDrafts.delete(bookingId);
+    setTextState(v);
+  };
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
   // A total sent whose answer never came. It may well have been saved, so if the
@@ -697,6 +863,7 @@ function CounterMoney({
 
   return (
     <div className="counter-money">
+      {priceCents !== null && <BookingPrice bookingId={bookingId} saved={priceCents} onRefresh={onRefresh} />}
       <strong>{t('staff.counterSoFar', { amount: money(saved) })}</strong>
       <label className="field">
         {t('staff.counterLabel')}
@@ -713,7 +880,7 @@ function CounterMoney({
           }}
         />
       </label>
-      <small className="muted">{t('staff.counterHint')}</small>
+      <small className="muted">{t(priceCents !== null ? 'staff.counterHintPriced' : 'staff.counterHint')}</small>
       <div className="booking-notes-actions">
         <button
           type="button"
@@ -742,6 +909,8 @@ interface ChangeOptions {
   tables: TableAvailability[];
 }
 interface PriceChange {
+  /** A booking staff entered: the price moved, and it is paid at the counter. */
+  staffPriced?: boolean;
   paidCents: number;
   counterCents: number;
   newTotalCents: number | null;
@@ -933,6 +1102,17 @@ function ChangeBooking({
     if (p.differenceCents === null || p.newTotalCents === null) {
       return t('staff.changeNoCode', { paid, counter });
     }
+    if (p.staffPriced) {
+      if (p.differenceCents === 0) return null;
+      const left = p.newTotalCents - p.counterCents;
+      return `${t('staff.changePriceStaff', { total: money(p.newTotalCents), counter })} ${
+        left > 0
+          ? t('staff.changeDue', { amount: money(left) })
+          : left === 0
+            ? t('staff.changeSettled')
+            : t('staff.changeOver', { amount: money(-left) })
+      }`;
+    }
     if (p.differenceCents === 0 && p.counterCents === 0) return null;
     const due = p.differenceCents - p.counterCents;
     const facts = t(p.counterCents ? 'staff.changePriceCounter' : 'staff.changePrice', {
@@ -1035,10 +1215,10 @@ function ChangeBooking({
             {starts.map((s) => (
               <option key={s} value={s}>
                 {table && s === partOf(table, half).walkInSlot && s !== original?.timeSlot
-                  ? `${s} (${t('staff.nowSlot')})`
+                  ? `${clock12(s)} (${t('staff.nowSlot')})`
                   : table && s !== original?.timeSlot && partOf(table, half).lateSlots?.includes(s)
-                    ? `${s} (${t('staff.startedSlot')})`
-                    : s}
+                    ? `${clock12(s)} (${t('staff.startedSlot')})`
+                    : clock12(s)}
               </option>
             ))}
           </select>
@@ -1248,9 +1428,9 @@ function endOptions(start: string, longest: number | undefined): number[] {
   return [120, 180, 240, 300, 360].filter((d) => d <= longest);
 }
 
+/** A time of the night on the 12-hour clock staff use: "9:30 PM". */
 function minutesLabel(min: number) {
-  const h = Math.floor(min / 60) % 24;
-  return `${String(h).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
+  return clock12FromMinutes(min);
 }
 
 /** Time left as h:mm — "1:05", "0:45". Reads the same in English and Arabic. */
@@ -1315,6 +1495,8 @@ function TableFloorView({
 }) {
   const { t } = useI18n();
   const [changing, setChanging] = useState<number | null>(null);
+  // One booking's options open at a time; the rest stay a single line.
+  const [openRow, setOpenRow] = useState<number | null>(null);
   const [tables, setTables] = useState<FloorTable[]>([]);
   const [loadFailed, setLoadFailed] = useState(false);
   const [retry, setRetry] = useState(0);
@@ -1448,7 +1630,7 @@ function TableFloorView({
             const summary = live
               ? `${t('staff.seatedUntil', { name: live.guestName, time: endOf(live) })} · ${t('staff.timeLeft', { time: left })}`
               : next
-                ? t(isHeldNow(next) ? 'staff.heldAt' : 'staff.nextAt', { time: next.timeSlot, name: next.guestName })
+                ? t(isHeldNow(next) ? 'staff.heldAt' : 'staff.nextAt', { time: clock12(next.timeSlot), name: next.guestName })
                 : list.length
                   ? t('staff.allDone')
                   : t('staff.freeAllDay');
@@ -1534,27 +1716,47 @@ function TableFloorView({
                   <section key={phase} className={`table-day-group ${phase}`}>
                     <h3>{t(`staff.phase.${phase}`)}</h3>
                     {rows.map((b) => (
-                      <div key={b.id} className="table-day-row">
-                        <div className="table-day-time">
-                          <strong>{b.timeSlot}</strong>
-                          <small>
-                            → {endOf(b)}
-                            {phase === 'now' && ` · ${t('staff.timeLeft', { time: timeLeft(b) })}`}
-                          </small>
-                        </div>
-                        <div className="table-day-who">
-                          <strong>
-                            {b.guestName}
-                            {b.half && <span className="half-tag">{t('staff.halfTag', { n: b.half })}</span>}
-                          </strong>
-                          <small>
-                            {b.partySize ? `${seatsLabel(b.partySize)} · ` : ''}
-                            {b.hostName ? `${t('host.onBooking', { name: b.hostName })} · ` : ''}
-                            <code>{b.verificationCode}</code>
-                          </small>
-                        </div>
+                      <div key={b.id} className={`table-day-row ${openRow === b.id ? 'is-open' : ''}`}>
+                        <button
+                          type="button"
+                          className="table-day-summary"
+                          aria-expanded={openRow === b.id}
+                          onClick={() => {
+                            setOpenRow(openRow === b.id ? null : b.id);
+                            setChanging(null);
+                          }}
+                        >
+                          <span className="table-day-time">
+                            <strong>{clock12(b.timeSlot)}</strong>
+                            <small>
+                              → {endOf(b)}
+                              {phase === 'now' && ` · ${t('staff.timeLeft', { time: timeLeft(b) })}`}
+                            </small>
+                          </span>
+                          <span className="table-day-who">
+                            <strong>
+                              {b.guestName}
+                              {b.half && <span className="half-tag">{t('staff.halfTag', { n: b.half })}</span>}
+                            </strong>
+                            <small>
+                              {b.partySize ? `${seatsLabel(b.partySize)} · ` : ''}
+                              {b.hostName ? `${t('host.onBooking', { name: b.hostName })} · ` : ''}
+                              <code>{b.verificationCode}</code>
+                            </small>
+                          </span>
+                          <span className="table-day-flag">
+                            <span className={`status ${b.status}`}>{t(`status.${b.status}`)}</span>
+                            {(noteDrafts.has(b.id) || counterDrafts.has(b.id)) && (
+                              <span className="row-options-dot" aria-hidden="true" />
+                            )}
+                            <span className="table-day-chevron" aria-hidden="true">
+                              {openRow === b.id ? '▴' : '▾'}
+                            </span>
+                          </span>
+                        </button>
+                        {openRow === b.id && (
+                        <>
                         <div className="table-day-state">
-                          <span className={`status ${b.status}`}>{t(`status.${b.status}`)}</span>
                           {b.status === 'pending' && (
                             <button className="link" onClick={() => onAct(`/staff/bookings/${b.id}/confirm`)}>
                               {t('staff.confirmBtn')}
@@ -1614,6 +1816,7 @@ function TableFloorView({
                           <CounterMoney
                             bookingId={b.id}
                             saved={b.counterCents ?? 0}
+                            priceCents={b.source === 'staff_manual' && b.priced ? b.totalCents : null}
                             onRecorded={onMoneyRecorded}
                             onRefresh={onRefresh}
                           />
@@ -1625,6 +1828,8 @@ function TableFloorView({
                           onDraftChange={onDraftChange}
                           onSaved={onNotesSaved}
                         />
+                        </>
+                        )}
                       </div>
                     ))}
                   </section>
@@ -1648,6 +1853,7 @@ function TableFloorView({
 // (see .receipt-sheet in styles.css) so the browser lays it out on its own page.
 function Receipt({ booking, date }: { booking: StaffBooking; date: string }) {
   const { t, money } = useI18n();
+  const priceHasHost = booking.priced ?? (booking.source !== 'staff_manual' || booking.totalCents > 0);
   const row = (label: string, value: string) => (
     <div className="receipt-row">
       <span>{label}</span>
@@ -1663,22 +1869,21 @@ function Receipt({ booking, date }: { booking: StaffBooking; date: string }) {
       {row(t('receipt.contact'), booking.guestContact)}
       {row(t('receipt.table'), booking.tableLabel)}
       {row(t('receipt.date'), date)}
-      {row(t('receipt.time'), booking.timeSlot)}
+      {row(t('receipt.time'), clock12(booking.timeSlot))}
       {booking.durationMin ? row(t('receipt.length'), `${booking.durationMin / 60}h`) : null}
       {booking.partySize ? row(t('receipt.party'), String(booking.partySize)) : null}
       <hr />
-      {/* Online, the payment includes the host's fee; a booking staff entered
-          is paid at the counter, host included. */}
-      {row(
-        t('receipt.fee'),
-        money(booking.totalCents - (booking.source === 'staff_manual' ? 0 : booking.hostFeeCents ?? 0)),
-      )}
+      {/* The price includes the host's fee: online, and on a booking staff
+          entered with a price. Older staff bookings had no price at all. */}
+      {row(t('receipt.fee'), money(Math.max(0, booking.totalCents - (priceHasHost ? booking.hostFeeCents ?? 0 : 0))))}
       {booking.hostName
         ? row(
             t('host.onBooking', { name: booking.hostName }),
-            booking.source === 'staff_manual'
+            !priceHasHost
               ? `${money(booking.hostFeeCents ?? 0)} (${t('receipt.atCounter')})`
-              : money(booking.hostFeeCents ?? 0),
+              : booking.totalCents < (booking.hostFeeCents ?? 0)
+                ? t('host.inPrice')
+                : money(booking.hostFeeCents ?? 0),
           )
         : null}
       {booking.counterCents
@@ -1686,7 +1891,13 @@ function Receipt({ booking, date }: { booking: StaffBooking; date: string }) {
         : null}
       <div className="receipt-row total">
         <span>{t('receipt.total')}</span>
-        <strong>{money(booking.totalCents + (booking.counterCents ?? 0))}</strong>
+        <strong>
+          {money(
+            booking.source === 'staff_manual'
+              ? Math.max(booking.totalCents, booking.counterCents ?? 0)
+              : booking.totalCents + (booking.counterCents ?? 0),
+          )}
+        </strong>
       </div>
       <p className="receipt-thanks">{t('receipt.thanks')}</p>
     </div>,
@@ -1895,19 +2106,19 @@ function ManualBookingForm({
               <optgroup label={t('staff.lateGroup')}>
                 {lateSlots.map((s) => (
                   <option key={s} value={s}>
-                    {s} ({t('staff.lateOption')})
+                    {clock12(s)} ({t('staff.lateOption')})
                   </option>
                 ))}
               </optgroup>
             )}
             {walkInSlot && (
               <option value={walkInSlot}>
-                {walkInSlot} ({t('staff.nowSlot')})
+                {clock12(walkInSlot)} ({t('staff.nowSlot')})
               </option>
             )}
             {freeSlots.map((s) => (
               <option key={s} value={s}>
-                {s}
+                {clock12(s)}
               </option>
             ))}
           </select>
@@ -2076,7 +2287,7 @@ function AnalyticsTab() {
             <div>
               <h4>{t('staff.peak')}</h4>
               <AnalyticsList
-                rows={data.peakSlots.map((s) => [s.timeSlot, s.bookings])}
+                rows={data.peakSlots.map((s) => [clock12(s.timeSlot), s.bookings])}
                 empty={t('staff.emptyBookings')}
               />
             </div>

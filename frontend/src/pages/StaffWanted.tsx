@@ -3,6 +3,7 @@ import { api } from '../api/client';
 import { useI18n } from '../i18n';
 import { formatDay } from '../formatDay';
 import { CancelSession, ChooseTable, EditSession } from '../components/SessionEditor';
+import { clock12 } from '../clock12';
 import { LoadFailed, useLength } from './WantedBoard';
 
 /**
@@ -51,6 +52,10 @@ interface StaffPost {
   cancelNote: string | null;
   tableId: number | null;
   tableLabel: string | null;
+  /** The Game Master, held with the table. */
+  hostName?: string | null;
+  hostIsPoster?: boolean;
+  hostRequired?: boolean;
 }
 
 const DAY_KEYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
@@ -216,7 +221,7 @@ export function StaffWanted() {
                 ? formatDay(p.sessionDate, lang)
                 : p.preferredDays.map((d) => t(`day.${DAY_KEYS[d]}`)).join(' · ')}
               {p.startTime
-                ? ` · ${p.startTime}${Number(p.startTime.slice(0, 2)) < 14 ? ` (${t('wb.afterMidnight')})` : ''}`
+                ? ` · ${clock12(p.startTime)}${Number(p.startTime.slice(0, 2)) < 14 ? ` (${t('wb.afterMidnight')})` : ''}`
                 : ''}
               {p.durationMin ? ` · ${lengthText(p.durationMin)}` : ''}
             </p>
@@ -265,6 +270,15 @@ export function StaffWanted() {
               <p className="muted">
                 {t('staff.wbTable')}: <bdi>{p.tableLabel}</bdi>
               </p>
+            )}
+            {p.hostName && !['cancelled', 'rejected'].includes(p.status) && (
+              <p className="muted">
+                {t('staff.wbHost')}: <bdi>{p.hostName}</bdi>
+                {p.hostIsPoster ? ` (${t('staff.wbHostPoster')})` : ''}
+              </p>
+            )}
+            {p.hostRequired && !p.hostName && p.status === 'pending' && (
+              <p className="wb-error">{t('staff.wbHostRequired')}</p>
             )}
             {p.interested.length > 0 && (
               <>

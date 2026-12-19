@@ -4,6 +4,7 @@ import { pool } from './db/pool';
 import { bootstrapStaff } from './modules/staff/team.service';
 import { startReconciler } from './modules/bookings/reconcile';
 import { startReminders } from './notifications/reminders';
+import { priceDecemberStaffBookings } from './modules/bookings/bookings.service';
 
 const app = createApp();
 
@@ -19,6 +20,8 @@ const server = app.listen(env.port, () => {
   startReconciler();
   // Emails (and bell notices) a reminder 3 hours before each paid booking.
   startReminders();
+  // One-off and idempotent: December's staff bookings entered before prices.
+  priceDecemberStaffBookings().catch((err) => console.error('[staff-price] backfill failed', err));
 });
 
 // Graceful shutdown so in-flight requests finish and the pool closes cleanly.

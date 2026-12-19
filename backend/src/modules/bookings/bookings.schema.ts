@@ -96,6 +96,12 @@ export const counterMoneySchema = z.object({
   expectedCents: z.number().int().min(-1000000).max(1000000),
 });
 
+// The price of a booking staff entered, with the price the form showed.
+export const bookingPriceSchema = z.object({
+  priceCents: z.number().int().min(0).max(1000000),
+  expectedCents: z.number().int().min(0).max(1000000),
+});
+
 // Staff changing a booking: only what is changing is sent, with the booking as
 // the form loaded it. If it no longer matches, someone else changed it first.
 export const changeBookingSchema = z

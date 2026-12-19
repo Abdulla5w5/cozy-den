@@ -1,4 +1,5 @@
 import { createContext, ReactNode, useContext, useEffect, useMemo, useState } from 'react';
+import { setClockLang } from './clock12';
 
 export type Lang = 'en' | 'ar';
 type Vars = Record<string, string | number>;
@@ -507,6 +508,10 @@ const dict: Record<string, { en: string; ar: string }> = {
   'ci.paid': { en: 'Paid ✓', ar: 'مدفوع ✓' },
   'ci.byHand': { en: 'Taken by hand', ar: 'محصّل يدوياً' },
   'ci.payAtCounter': { en: 'Not paid online — collect at the counter', ar: 'ما انّدفع أونلاين — حصّلوا عند الكاونتر' },
+  'ci.collectAmount': {
+    en: 'Not paid online — collect {amount} at the counter',
+    ar: 'ما انّدفع أونلاين — حصّلوا {amount} عند الكاونتر',
+  },
   'ci.otherNight': {
     en: 'This pass is for {date}, not tonight.',
     ar: 'هذا الكود ليوم {date}، مو الليلة.',
@@ -650,6 +655,8 @@ const dict: Record<string, { en: string; ar: string }> = {
   'conf.game': { en: 'Game:', ar: 'اللعبة:' },
   'conf.noneSel': { en: 'None selected', ar: 'ما تم اختيار لعبة' },
   'conf.totalPaid': { en: 'Total paid:', ar: 'المبلغ المدفوع:' },
+  'conf.totalAtCafe': { en: 'Total, paid at the café:', ar: 'الإجمالي، يندفع في الكافيه:' },
+  'acct.payAtCafe': { en: 'paid at the café', ar: 'يندفع في الكافيه' },
   'conf.another': { en: 'Make another booking', ar: 'احجز مرة ثانية' },
   'loading': { en: 'Loading…', ar: 'جاري التحميل…' },
 
@@ -885,6 +892,21 @@ const dict: Record<string, { en: string; ar: string }> = {
   'wb.postedBy': {
     en: 'Posted by',
     ar: 'نشرها',
+  },
+  'hs.wantedTag': { en: 'Wanted Board session', ar: 'جلسة لوحة الطلبات' },
+  'wb.hostedBy': { en: 'Hosted by', ar: 'بإدارة' },
+  'wb.pickHostGame': {
+    en: 'Pick Blood on the Clocktower from the game list, so a Game Master can be added.',
+    ar: 'اختاروا Blood on the Clocktower من قائمة الألعاب، عشان نقدر نضيف لها Game Master.',
+  },
+  'wb.gameMaster': { en: 'Game Master', ar: 'Game Master' },
+  'wb.asHost': {
+    en: "I'm the Game Master and will host this session. I'm not one of the players and pay no seat.",
+    ar: 'أنا الـ Game Master وراح أستضيف الجلسة. ما أنحسب من اللاعبين وما أدفع حق مقعد.',
+  },
+  'wb.needsHostNote': {
+    en: 'Blood on the Clocktower is always run with a Game Master. The café adds one before your post goes up.',
+    ar: 'Blood on the Clocktower دايماً تنلعب مع Game Master. الكافيه يضيف واحد قبل ما ينزل منشورك.',
   },
   'wb.playersLabel': {
     en: 'Players',
@@ -1264,8 +1286,34 @@ const dict: Record<string, { en: string; ar: string }> = {
     ar: 'مقاعد لوحة الطلبات المدفوعة',
   },
   'staff.revenueNote': {
-    en: 'Revenue is table bookings, including what the café kept from cancelled ones. Event and Wanted Board seats are shown apart, by the day of the event or session.',
-    ar: 'الإيرادات هي حجوزات الطاولات، وفيها اللي احتفظ فيه الكافيه من الملغية. مقاعد الفعاليات ولوحة الطلبات مفصولة، حسب يوم الفعالية أو الجلسة.',
+    en: 'Revenue is table bookings: what was paid online, and the price of bookings staff entered, collected or not. It includes what the café kept from cancelled ones. Event and Wanted Board seats are shown apart, by the day of the event or session.',
+    ar: 'الإيرادات هي حجوزات الطاولات: المدفوع أونلاين، وسعر الحجوزات اللي دخّلها الموظفين سواء تحصّل أو لا. وفيها اللي احتفظ فيه الكافيه من الملغية. مقاعد الفعاليات ولوحة الطلبات مفصولة، حسب يوم الفعالية أو الجلسة.',
+  },
+  'staff.wbHost': { en: 'Game Master', ar: 'الـ Game Master' },
+  'staff.wbHostPoster': { en: 'posted it and hosts it', ar: 'هو اللي نشرها ويستضيفها' },
+  'staff.wbHostNone': { en: 'No Game Master', ar: 'بدون Game Master' },
+  'staff.wbHostPick': { en: 'Choose a Game Master', ar: 'اختاروا Game Master' },
+  'staff.wbHostBusy': { en: 'booked then', ar: 'محجوز بهالوقت' },
+  'staff.wbHostNoWindow': { en: 'not in their free times', ar: 'خارج الأوقات المتاحة' },
+  'staff.wbHostNeedsTable': {
+    en: "Choose a table too: the Game Master's time is held with the session's table.",
+    ar: 'اختاروا طاولة بعد: وقت الـ Game Master ينحجز مع طاولة الجلسة.',
+  },
+  'staff.wbHostLoadFailed': {
+    en: 'The Game Masters could not be loaded, so the host stays as it is. You can still choose the table.',
+    ar: 'ما قدرنا نحمّل قائمة الـ Game Masters، فالمستضيف يبقى مثل ما هو. تقدرون تختارون الطاولة.',
+  },
+  'staff.wbHostHint': {
+    en: 'Check with the Game Master first. Their time is held with the table, and freed if the session is cancelled. No host fee is charged yet.',
+    ar: 'تأكدوا من الـ Game Master أول. وقت الاستضافة ينحجز مع الطاولة، وينفك إذا انلغت الجلسة. ما في رسوم استضافة للحين.',
+  },
+  'staff.wbHostRequired': {
+    en: 'Blood on the Clocktower needs a Game Master, and a table, before it goes on the board.',
+    ar: 'Blood on the Clocktower تحتاج Game Master وطاولة قبل ما تنزل على اللوحة.',
+  },
+  'staff.wbHostNoneSetUp': {
+    en: 'No Game Master is set up for this game. Add the game to a host in Staff → Hosts first.',
+    ar: 'ما في Game Master مربوط بهاللعبة. أضيفوا اللعبة لمضيف من الموظفين ← المضيفين أول.',
   },
   'staff.wbTable': {
     en: 'Table',
@@ -1834,8 +1882,24 @@ const dict: Record<string, { en: string; ar: string }> = {
   },
   'staff.counterSave': { en: 'Add amount', ar: 'إضافة المبلغ' },
   'staff.counterSaved': { en: 'Added', ar: 'تمت الإضافة' },
+  'staff.counterHintPriced': {
+    en: 'Record the money you take by hand for this booking, cash or KNET. Revenue counts the booking price above, so this does not add to it unless more than the price is taken. Use a minus for money handed back or to correct a mistake.',
+    ar: 'سجّلوا المبلغ اللي تحصّلونه يدوياً لهالحجز، كاش أو كي نت. الإيرادات تحسب سعر الحجز فوق، فهالمبلغ ما ينضاف عليها إلا إذا تحصّل أكثر من السعر. استخدموا سالب للمبلغ المرجّع أو لتصحيح خطأ.',
+  },
+  'staff.priceIs': { en: 'Booking price: {amount}', ar: 'سعر الحجز: {amount}' },
+  'staff.priceChange': { en: 'Change price', ar: 'تغيير السعر' },
+  'staff.priceLabel': { en: 'New price (KD)', ar: 'السعر الجديد (د.ك)' },
+  'staff.priceSave': { en: 'Save price', ar: 'حفظ السعر' },
+  'staff.priceSaved': { en: 'Price saved', ar: 'تم حفظ السعر' },
+  'staff.priceHint': {
+    en: 'Worked out from our prices when the booking was entered. It counts in monthly revenue. Change it for a discount or a mistake.',
+    ar: 'محسوب من أسعارنا وقت ما انضاف الحجز، وينحسب في إيرادات الشهر. غيّروه لو في خصم أو خطأ.',
+  },
+  'staff.toCollect': { en: '{amount} still to collect', ar: 'باقي {amount} للتحصيل' },
   'staff.counterFailed': { en: 'Could not save. Try again.', ar: 'ما قدرنا نحفظ. حاولوا مرة ثانية.' },
   'staff.counterTag': { en: '+ {amount} by hand', ar: '+ {amount} يدوياً' },
+  'staff.counterTagTaken': { en: '{amount} taken by hand', ar: '{amount} محصّل يدوياً' },
+  'host.inPrice': { en: 'included in the price', ar: 'ضمن السعر' },
   'staff.revenueCounter': {
     en: 'Of which taken by hand',
     ar: 'منها محصّل يدوياً',
@@ -1864,6 +1928,10 @@ const dict: Record<string, { en: string; ar: string }> = {
     ar: 'حصّلوا {amount} يدوياً عند الكاونتر، وبعدين سجّلوها تحت.',
   },
   'staff.changeSettled': { en: 'Nothing more to collect.', ar: 'ما في شي ثاني يتحصّل.' },
+  'staff.changePriceStaff': {
+    en: 'New booking price {total}. Taken by hand so far: {counter}.',
+    ar: 'سعر الحجز الجديد {total}. المحصّل يدوياً لين الحين: {counter}.',
+  },
   'staff.changeOver': {
     en: 'The customer has paid {amount} more than the new price. Nothing is refunded automatically.',
     ar: 'العميل دفع {amount} زيادة عن السعر الجديد. ما يتم أي استرجاع تلقائي.',
@@ -1881,6 +1949,7 @@ const dict: Record<string, { en: string; ar: string }> = {
     ar: 'هالطاولة فاضية لين {end} بس، فالحجز راح يخلص أبكر.',
   },
   'staff.cancelBtn': { en: 'Cancel', ar: 'إلغاء' },
+  'staff.optionsBtn': { en: 'Options', ar: 'خيارات' },
   'staff.doneConfirm': {
     en: 'Mark this booking done? The table becomes free straight away, and this cannot be undone.',
     ar: 'تأكيد إنهاء الحجز؟ الطاولة تصير فاضية على طول، وما يمكن التراجع.',
@@ -1932,6 +2001,8 @@ const I18nContext = createContext<Ctx | null>(null);
 export function I18nProvider({ children }: { children: ReactNode }) {
   const [lang, setLang] = useState<Lang>(readInitial);
   const dir = lang === 'ar' ? 'rtl' : 'ltr';
+  // Read by the 12-hour clock while this render draws the page.
+  setClockLang(lang);
 
   useEffect(() => {
     document.documentElement.lang = lang;

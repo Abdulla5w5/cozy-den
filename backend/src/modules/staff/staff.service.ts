@@ -2,6 +2,7 @@ import { query, withTransaction, TABLE_LOCK } from '../../db/pool';
 import { ApiError } from '../../middleware/error';
 import { slotStartsAt } from '../../utils/slots';
 import { notifyStaff } from '../../notifications/notify';
+import { hasPrice } from '../../utils/hasPrice';
 
 export interface TodayBooking {
   id: number;
@@ -16,6 +17,8 @@ export interface TodayBooking {
   /** Staff entered it after it had started (migration 059). */
   enteredLate: boolean;
   totalCents: number;
+  /** False only for a staff booking entered before prices existed. */
+  priced: boolean;
   durationMin: number;
   partySize: number;
   notes: string;
@@ -54,6 +57,52 @@ export async function setCounterMoney(
   throw new ApiError(409, 'Someone else just updated this amount. Check it and try again.');
 }
 
+/**
+ * Change the price of a booking staff entered (a discount, or a mistake). It is
+ * what the booking counts for in revenue; online bookings keep what was paid.
+ */
+export async function setBookingPrice(
+  id: number,
+  priceCents: number,
+  expectedCents: number,
+  staffId: number,
+): Promise<void> {
+  // Only a booking that has a price: older ones, entered before prices, keep
+  // their months as they were.
+  const { rowCount } = await query(
+    `UPDATE bookings
+        SET total_cents = $2, table_fee_cents = $2, price_edited_at = now(), price_edited_by = $4
+      WHERE id = $1 AND total_cents = $3 AND source = 'staff_manual'
+        AND (total_cents > 0 OR price_edited_at IS NOT NULL)
+        AND status IN ('pending', 'arrived', 'order_complete')`,
+    [id, priceCents, expectedCents, staffId],
+  );
+  if (rowCount) {
+    console.log(`[staff-price] booking=${id} staff=${staffId} ${expectedCents}->${priceCents}`);
+    return;
+  }
+  const { rows } = await query<{ status: string; source: string; priced: boolean }>(
+    `SELECT status, source, (total_cents > 0 OR price_edited_at IS NOT NULL) AS priced
+       FROM bookings WHERE id = $1`,
+    [id],
+  );
+  if (!rows[0]) throw new ApiError(404, 'No booking matches.');
+  if (rows[0].source === 'event') throw new ApiError(409, 'This is an event hold, not a booking.');
+  if (rows[0].source !== 'staff_manual') {
+    throw new ApiError(409, 'Only a booking staff entered has a price to change. An online booking keeps what was paid.');
+  }
+  if (rows[0].status === 'cancelled') {
+    throw new ApiError(409, 'This booking is cancelled, so its price cannot change.');
+  }
+  if (!['pending', 'arrived', 'order_complete'].includes(rows[0].status)) {
+    throw new ApiError(409, 'This booking cannot be priced right now.');
+  }
+  if (!rows[0].priced) {
+    throw new ApiError(409, 'This booking was entered before bookings had prices, so it keeps what was taken by hand.');
+  }
+  throw new ApiError(409, 'Someone else just changed this price. Check it and try again.');
+}
+
 /** Set a booking's staff notes; empty clears them. False if there is no such booking. */
 export async function setBookingNotes(id: number, notes: string): Promise<boolean> {
   const { rowCount } = await query(
@@ -76,6 +125,7 @@ export async function getBookingsForDate(date: string): Promise<TodayBooking[]> 
     status: string;
     source: string;
     total_cents: number;
+    price_edited_at: Date | null;
     duration_min: number;
     party_size: number;
     staff_notes: string | null;
@@ -86,7 +136,7 @@ export async function getBookingsForDate(date: string): Promise<TodayBooking[]> 
     entered_late: boolean;
   }>(
     `SELECT b.id, b.verification_code, b.time_slot, b.guest_name, b.guest_email, b.guest_phone,
-            b.table_id, t.label AS table_label, b.status, b.source, b.total_cents,
+            b.table_id, t.label AS table_label, b.status, b.source, b.total_cents, b.price_edited_at,
             b.duration_min, b.party_size, b.staff_notes, b.counter_cents, b.half, b.host_fee_cents, h.display_name AS host_name,
             b.entered_late
        FROM bookings b
@@ -139,6 +189,7 @@ export async function getBookingsForDate(date: string): Promise<TodayBooking[]> 
     source: r.source,
     enteredLate: r.entered_late,
     totalCents: r.total_cents,
+    priced: hasPrice(r.source, r.total_cents, r.price_edited_at),
     durationMin: r.duration_min,
     partySize: r.party_size,
     notes: r.staff_notes ?? '',
@@ -295,18 +346,19 @@ export async function cancelBooking(
   if (refund > preview.paidCents) {
     throw new ApiError(400, 'The refund cannot be more than what was paid online.');
   }
-  const { rows } = await query<{ total_cents: number; counter_cents: number }>(
+  const { rows } = await query<{ source: string; total_cents: number; counter_cents: number }>(
     `UPDATE bookings
         SET status = 'cancelled', staff_cancelled_at = now(), staff_cancelled_by = $2,
             refund_due_cents = $3
       WHERE id = $1 AND status IN ('pending', 'arrived') AND source <> 'event'
-      RETURNING total_cents, counter_cents`,
+      RETURNING source, total_cents, counter_cents`,
     [id, staffId, refund],
   );
   if (!rows[0]) throw new ApiError(409, 'Someone else just changed this booking. Refresh and try again.');
   console.log(
     `[staff] booking ${id} cancelled by user ${staffId} ` +
-      `(paid online ${rows[0].total_cents}, refund ${refund}, by hand ${rows[0].counter_cents})`,
+      `(paid online ${rows[0].source === 'online' ? rows[0].total_cents : 0}, refund ${refund}, ` +
+      `by hand ${rows[0].counter_cents})`,
   );
   if (refund > 0) {
     void notifyStaff({

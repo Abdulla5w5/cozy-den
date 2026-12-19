@@ -26,6 +26,8 @@ interface Pass {
   // Staff only:
   isTonight?: boolean;
   payAtCounter?: boolean;
+  /** Still to collect at the counter. */
+  owedCents?: number;
   counterCents?: number;
   guestName?: string;
   guestPhone?: string | null;
@@ -134,7 +136,13 @@ export function CheckIn() {
         <ul className="checkin-facts">
           <li>{t('bk.people', { n: pass.people })}</li>
           {pass.paid && <li>{t('ci.paid')}</li>}
-          {staff && pass.payAtCounter && <li className="warn">{t('ci.payAtCounter')}</li>}
+          {staff && pass.payAtCounter && (
+            <li className="warn">
+              {pass.owedCents
+                ? t('ci.collectAmount', { amount: money(pass.owedCents) })
+                : t('ci.payAtCounter')}
+            </li>
+          )}
           {staff && pass.hostName && <li>{t('host.onBooking', { name: pass.hostName })}</li>}
         </ul>
 
@@ -191,7 +199,13 @@ export function CheckIn() {
             {!pass.payAtCounter && (
               <>
                 <dt>{t('ci.amount')}</dt>
-                <dd>{money((pass.totalCents ?? 0) + (pass.counterCents ?? 0))}</dd>
+                <dd>
+                  {money(
+                    pass.paid
+                      ? (pass.totalCents ?? 0) + (pass.counterCents ?? 0)
+                      : Math.max(pass.totalCents ?? 0, pass.counterCents ?? 0),
+                  )}
+                </dd>
               </>
             )}
             {!!pass.counterCents && (

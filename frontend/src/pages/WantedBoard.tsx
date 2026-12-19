@@ -34,6 +34,11 @@ interface Post {
   ended: boolean;
   imageUrl: string | null;
   postedBy: string | null;
+  /** The Game Master hosting it, and whether they posted it themselves. */
+  hostName?: string | null;
+  hostIsPoster?: boolean;
+  /** Never run without a Game Master (Blood on the Clocktower). */
+  hostRequired?: boolean;
   preferredDays: number[];
   status: 'pending' | 'open' | 'completed' | 'rejected' | 'cancelled';
   interestCount: number;
@@ -51,6 +56,8 @@ interface Member {
   username: string | null;
   subscribed: boolean;
   emailVerified: boolean;
+  /** For a Game Master: the games they can host. */
+  hostGameIds?: number[];
 }
 
 const NOTICE_MS = 24 * 60 * 60 * 1000;
@@ -495,6 +502,12 @@ function PostCard({
               {t('wb.postedBy')} <bdi dir="ltr">@{post.postedBy}</bdi>
             </p>
           )}
+          {post.hostName && (
+            <p className="wb-by wb-host">
+              <span aria-hidden="true">🎩 </span>
+              {t('wb.hostedBy')} <bdi>{post.hostName}</bdi> ({t('wb.gameMaster')})
+            </p>
+          )}
           <div className="wb-tags">
             {showStatus && !(post.ended && post.status !== 'rejected' && post.status !== 'cancelled') && <span className={`status ${post.status}`}>{t(`wb.status.${post.status}`)}</span>}
             <span className="tag">{t(`wb.type.${post.sessionType}`)}</span>
@@ -593,6 +606,14 @@ function PostForm({
   // Mandatory. The server refuses without it and the database has a CHECK
   // constraint, so this is a courtesy to the poster, not the actual guard.
   const [ack, setAck] = useState(false);
+  // A Game Master posting a game they host: they lead it and are not a player.
+  const [asHost, setAsHost] = useState(false);
+  const canHost = gameId !== '' && (member.hostGameIds ?? []).includes(gameId);
+  const hosting = asHost && canHost;
+  const chosenTitle = gameId === '' ? gameName : games.find((g) => g.id === gameId)?.title ?? '';
+  const needsHost = /clocktower/i.test(chosenTitle);
+  // Typed by hand it is not linked to a Game Master: it has to come from the list.
+  const typedHostGame = gameId === '' && needsHost;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -612,6 +633,7 @@ function PostForm({
     const name = username.trim().replace(/^@/, '').toLowerCase();
     if (!/^[a-z0-9_]{3,20}$/.test(name) || !/[a-z]/.test(name)) return setError(t('wb.usernameRules'));
     if (gameId === '' && !gameName.trim()) return setError(t('wb.gameRequired'));
+    if (typedHostGame) return setError(t('wb.pickHostGame'));
     if (maxPlayers < minPlayers) return setError(t('wb.rangeBad'));
 
     setBusy(true);
@@ -630,6 +652,7 @@ function PostForm({
         sessionDate,
         startTime: start,
         acknowledgmentConfirmed: ack,
+        ...(hosting ? { asHost: true } : {}),
       });
       onDone();
     } catch (err) {
@@ -739,6 +762,17 @@ function PostForm({
           />
         </label>
       </div>
+      {canHost && (
+        <label className="terms-check">
+          <input type="checkbox" checked={asHost} onChange={(e) => setAsHost(e.target.checked)} />
+          <span>{t('wb.asHost')}</span>
+        </label>
+      )}
+      {typedHostGame ? (
+        <p className="wb-error">{t('wb.pickHostGame')}</p>
+      ) : (
+        needsHost && !hosting && <p className="muted">{t('wb.needsHostNote')}</p>
+      )}
       <p className="muted">{t('wb.noticeRule')}</p>
       <p className="muted">{t('wb.usernameHint')}</p>
 

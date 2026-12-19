@@ -9887,3 +9887,117 @@ button:where(.link:not(.danger), .tabs .active):hover:not(:disabled) {
     overflow-wrap: anywhere;
   }
 }
+
+/* The price of a booking staff entered, above the money taken by hand. */
+.booking-price {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  margin-bottom: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px dashed var(--outline-variant);
+}
+.booking-price .field,
+.booking-price .booking-notes-actions,
+.booking-price small {
+  flex-basis: 100%;
+}
+.counter-money-tag.owed {
+  color: var(--bad);
+}
+.booking-price .is-error {
+  color: var(--bad);
+}
+
+/* Bookings list: a booking's options open under it when it is tapped, so the
+   rows stay one line tall instead of a stack of buttons each. */
+.booking-row {
+  cursor: pointer;
+}
+.booking-row.is-open td {
+  background: var(--surface-low);
+}
+.booking-options-row td {
+  padding-top: 0.2rem;
+}
+.booking-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 1.1rem;
+  max-width: min(100%, calc(100vw - 48px));
+}
+.row-options-toggle,
+.nowrap {
+  white-space: nowrap;
+}
+.row-options-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-inline-start: 4px;
+  border-radius: 50%;
+  background: var(--orange);
+  vertical-align: middle;
+}
+
+/* Floor panel: one line per booking; tap it for its buttons, money and notes. */
+.table-day-row {
+  display: block;
+}
+.table-day-row > .table-day-summary,
+[data-theme='dark'] .table-day-row > .table-day-summary,
+.table-day-row > .table-day-summary:hover:not(:disabled),
+[data-theme='dark'] .table-day-row > .table-day-summary:hover:not(:disabled),
+.table-day-row > .table-day-summary:active:not(:disabled) {
+  display: grid;
+  grid-template-columns: auto minmax(5rem, 1fr) auto;
+  align-items: center;
+  gap: 0.75rem;
+  width: 100%;
+  min-height: 44px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  transform: none;
+}
+.table-day-flag {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+.table-day-chevron {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.table-day-row.is-open .table-day-state {
+  margin-top: 0.55rem;
+  padding-top: 0.55rem;
+  border-top: 1px dashed var(--outline-variant);
+}
+
+.table-day-summary .table-day-time strong {
+  white-space: nowrap;
+}
+/* On phones the status goes under the name, so the name keeps its room. */
+@media (max-width: 720px) {
+  .table-day-row > .table-day-summary,
+  [data-theme='dark'] .table-day-row > .table-day-summary,
+  .table-day-row > .table-day-summary:hover:not(:disabled),
+  [data-theme='dark'] .table-day-row > .table-day-summary:hover:not(:disabled),
+  .table-day-row > .table-day-summary:active:not(:disabled) {
+    grid-template-columns: auto minmax(0, 1fr);
+    row-gap: 0.3rem;
+  }
+  .table-day-summary .table-day-flag {
+    grid-column: 2;
+    justify-self: start;
+  }
+}

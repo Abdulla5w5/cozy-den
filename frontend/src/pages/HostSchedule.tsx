@@ -1,6 +1,7 @@
 import { FormEvent, useEffect, useState } from 'react';
 import { api, ApiError } from '../api/client';
 import { useI18n } from '../i18n';
+import { clock12 } from '../clock12';
 import { formatHours } from '../types';
 
 /**
@@ -36,6 +37,8 @@ interface Session {
   partySize: number;
   status: string;
   feeCents: number;
+  /** A Wanted Board session: players book seats; no host fee yet. */
+  wanted?: boolean;
 }
 interface Schedule {
   profile: Profile;
@@ -164,7 +167,7 @@ export function HostSchedule() {
             <select value={start} onChange={(e) => setStart(e.target.value)}>
               {STARTS.map((s) => (
                 <option key={s} value={s}>
-                  {s}
+                  {clock12(s)}
                 </option>
               ))}
             </select>
@@ -174,7 +177,7 @@ export function HostSchedule() {
             <select value={endValue} onChange={(e) => setEnd(e.target.value)}>
               {ends.map((s) => (
                 <option key={s} value={s}>
-                  {s}
+                  {clock12(s)}
                 </option>
               ))}
             </select>
@@ -192,7 +195,7 @@ export function HostSchedule() {
           {data.availability.map((w) => (
             <li key={w.id}>
               <span>
-                <strong>{day(w.date)}</strong> · {w.timeSlot}–{until(w)}
+                <strong>{day(w.date)}</strong> · {clock12(w.timeSlot)}–{clock12(until(w))}
               </span>
               <button type="button" className="link" onClick={() => remove(w.id)}>
                 {t('pr.remove')}
@@ -210,11 +213,17 @@ export function HostSchedule() {
           {data.sessions.map((s) => (
             <div className="feature-card" key={s.bookingId}>
               <div className="mcard-top">
-                <span className={`status ${s.status}`}>{t(`status.${s.status}`)}</span>
-                <span className="price">{money(s.feeCents)}</span>
+                {s.wanted ? (
+                  <span className="tag">{t('hs.wantedTag')}</span>
+                ) : (
+                  <>
+                    <span className={`status ${s.status}`}>{t(`status.${s.status}`)}</span>
+                    <span className="price">{money(s.feeCents)}</span>
+                  </>
+                )}
               </div>
               <h3>
-                {day(s.date)} · {s.timeSlot}–{until(s)}
+                {day(s.date)} · {clock12(s.timeSlot)}–{clock12(until(s))}
               </h3>
               <p className="muted">
                 {s.tableLabel} · {formatHours(s.durationMin)} h ·{' '}

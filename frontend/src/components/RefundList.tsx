@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api/client';
 import { useI18n } from '../i18n';
+import { clock12 } from '../clock12';
 
 interface Refund {
   id: number;
@@ -96,7 +97,7 @@ export function RefundList({ refreshKey }: { refreshKey: number }) {
             <bdi>{r.guestName}</bdi>
           </strong>{' '}
           <span className="muted">
-            <bdi dir="ltr">{r.contact}</bdi> · {r.tableLabel} · {r.date} <bdi dir="ltr">{r.timeSlot}</bdi>
+            <bdi dir="ltr">{r.contact}</bdi> · {r.tableLabel} · {r.date} <bdi>{clock12(r.timeSlot)}</bdi>
           </span>
           <br />
           <span className="refund-amount">

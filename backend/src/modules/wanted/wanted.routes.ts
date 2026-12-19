@@ -53,6 +53,8 @@ const createSchema = z.object({
     .default(120),
   // Mandatory acknowledgment. Literal true, so a missing or false value is a
   // schema failure before it ever reaches the service.
+  // A Game Master posting a session they host themselves.
+  asHost: z.boolean().optional(),
   acknowledgmentConfirmed: z.literal(true, {
     errorMap: () => ({
       message: 'You must confirm you know this game and will lead the session.',

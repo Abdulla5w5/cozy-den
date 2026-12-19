@@ -3,6 +3,7 @@ import { env } from '../../config/env';
 import { query } from '../../db/pool';
 import { ApiError } from '../../middleware/error';
 import { mailer } from '../../notifications/mailer';
+import { hasPrice } from '../../utils/hasPrice';
 
 /**
  * QR check-in passes (migration 050). A pass is a link holding a long random
@@ -68,8 +69,10 @@ export function currentServiceDate(now = Date.now()): string {
 export interface StaffPass extends PublicPass {
   /** False when this pass is for a different night than tonight. */
   isTonight: boolean;
-  /** Entered by staff by phone: nothing has been paid online. */
+  /** Entered by staff: not paid online, and not yet all taken by hand. */
   payAtCounter: boolean;
+  /** What is still to collect at the counter. Staff only. */
+  owedCents: number;
   /** Taken by hand so far. Staff only: never in the public pass. */
   counterCents: number;
   guestName: string;
@@ -111,13 +114,14 @@ async function find(token: string): Promise<Found | null> {
     verification_code: string;
     total_cents: number;
     counter_cents: number;
+    price_edited_at: Date | null;
     host_name: string | null;
     checked_in_at: Date | null;
     source: string;
   }>(
     `SELECT b.id, b.source, t.label || CASE WHEN b.half IS NOT NULL THEN ' (shared)' ELSE '' END AS label, to_char(b.booking_date, 'YYYY-MM-DD') AS d, b.time_slot,
             b.duration_min, b.party_size, b.status, b.guest_name, b.guest_phone,
-            b.guest_email, b.verification_code, b.total_cents, b.counter_cents, h.display_name AS host_name,
+            b.guest_email, b.verification_code, b.total_cents, b.counter_cents, b.price_edited_at, h.display_name AS host_name,
             b.checked_in_at
        FROM bookings b
        JOIN tables t ON t.id = b.table_id
@@ -130,6 +134,10 @@ async function find(token: string): Promise<Found | null> {
   );
   if (b[0]) {
     const r = b[0];
+    // A booking staff entered is paid at the counter: its price, less what has
+    // been taken by hand. Older ones carry no price, only what was taken.
+    const counterSale = r.source !== 'online';
+    const owedCents = counterSale ? Math.max(0, r.total_cents - r.counter_cents) : 0;
     return {
       id: r.id,
       kind: 'table',
@@ -140,8 +148,11 @@ async function find(token: string): Promise<Found | null> {
       people: r.party_size,
       // A booking staff typed in by phone has taken no payment.
       paid: r.source === 'online',
-      // Once staff have taken money by hand, the pass stops asking for it.
-      payAtCounter: r.source !== 'online' && r.counter_cents <= 0,
+      // Until the price is taken by hand, the pass asks for what is left.
+      payAtCounter:
+        counterSale &&
+        (hasPrice(r.source, r.total_cents, r.price_edited_at) ? owedCents > 0 : r.counter_cents <= 0),
+      owedCents,
       counterCents: r.counter_cents,
       isTonight: r.d === currentServiceDate(),
       checkedIn: r.status !== 'pending',
@@ -194,6 +205,7 @@ async function find(token: string): Promise<Found | null> {
       people: r.seats,
       paid: r.amount_cents > 0,
       payAtCounter: false,
+      owedCents: 0,
       counterCents: 0,
       isTonight: r.d === currentServiceDate(),
       checkedIn: r.status === 'attended',
@@ -247,6 +259,7 @@ async function find(token: string): Promise<Found | null> {
       people: r.seats,
       paid: true,
       payAtCounter: false,
+      owedCents: 0,
       counterCents: 0,
       // A listing without a date cannot be on the wrong night.
       isTonight: r.d === null || r.d === currentServiceDate(),

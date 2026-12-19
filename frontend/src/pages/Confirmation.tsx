@@ -22,6 +22,8 @@ export function Confirmation() {
 
   if (error) return <div className="alert error">{error}</div>;
   if (!booking) return <p>{t('loading')}</p>;
+  // Online, and on a staff booking with a price, the price includes a host's fee.
+  const priceHasHost = booking.priced ?? (booking.source !== 'staff_manual' || booking.totalCents > 0);
 
   return (
     <div className="card confirmation">
@@ -56,21 +58,25 @@ export function Confirmation() {
           ({t('bk.sessionHours', { n: formatHours(booking.durationMin) })})
         </p>
         <ul>
-          {/* Online, the stored fee includes a host's, shown apart so each line
-              is what it says. A booking staff entered is paid at the counter. */}
+          {/* The stored fee includes a host's, shown apart so each line is what
+              it says. Older staff bookings had no price: the host was paid apart. */}
           <li>
             {t('bk.tableFee')} —{' '}
-            {money(booking.tableFeeCents - (booking.source === 'staff_manual' ? 0 : booking.hostFeeCents ?? 0))}
+            {money(Math.max(0, booking.tableFeeCents - (priceHasHost ? booking.hostFeeCents ?? 0 : 0)))}
           </li>
           {booking.hostKind && (
             <li>
-              {t(`host.kind.${booking.hostKind}`)} — {money(booking.hostFeeCents ?? 0)}
-              {booking.source === 'staff_manual' ? ` (${t('receipt.atCounter')})` : ''}
+              {t(`host.kind.${booking.hostKind}`)} —{' '}
+              {!priceHasHost
+                ? `${money(booking.hostFeeCents ?? 0)} (${t('receipt.atCounter')})`
+                : booking.totalCents < (booking.hostFeeCents ?? 0)
+                  ? t('host.inPrice')
+                  : money(booking.hostFeeCents ?? 0)}
             </li>
           )}
         </ul>
         <p className="total">
-          {t('conf.totalPaid')} {money(booking.totalCents)}
+          {t(booking.source === 'staff_manual' ? 'conf.totalAtCafe' : 'conf.totalPaid')} {money(booking.totalCents)}
         </p>
       </div>
 

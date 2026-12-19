@@ -14,6 +14,18 @@ export interface CustomerRow {
 export type CustomerSort = 'recent' | 'visits';
 
 /**
+ * What a booking brings in. Online: what was paid, plus anything taken by hand
+ * (a price difference after a change, say). One staff entered with a price: the
+ * price, collected at the counter, so the cash recorded against it is not added
+ * again (unless more than the price was taken). Older staff bookings had no
+ * price: they count the cash taken, as they always did.
+ */
+const revenueOf = (b: string) =>
+  `CASE WHEN ${b}source = 'staff_manual' AND (${b}total_cents > 0 OR ${b}price_edited_at IS NOT NULL)
+        THEN GREATEST(${b}total_cents, ${b}counter_cents)
+        ELSE ${b}total_cents + ${b}counter_cents END`;
+
+/**
  * Everyone the café can reach: registered accounts, including a new signup
  * before their first visit, and guests who booked without one. A guest has a
  * phone, or an email on bookings from before phones were required, so that is
@@ -38,7 +50,7 @@ export async function getCustomers(sort: CustomerSort = 'recent', limit = 200): 
        SELECT DISTINCT ON (phone) id, phone FROM users WHERE phone IS NOT NULL ORDER BY phone, id
      ),
      counted AS (
-       SELECT b.total_cents + b.counter_cents AS total_cents, b.booking_date, b.created_at, b.guest_name, b.guest_email, b.guest_phone,
+       SELECT ${revenueOf('b.')} AS total_cents, b.booking_date, b.created_at, b.guest_name, b.guest_email, b.guest_phone,
               COALESCE(b.user_id, by_email.id, by_phone.id) AS user_id
          FROM bookings b
          LEFT JOIN users by_email ON by_email.email = lower(b.guest_email)
@@ -122,7 +134,7 @@ export async function getMonthlyAnalytics(month: string): Promise<MonthlyAnalyti
   const totals = (
     await query<{ bookings_count: string; revenue_cents: string | null; counter_cents: string | null }>(
       `SELECT COUNT(*) AS bookings_count,
-              COALESCE(SUM(total_cents + counter_cents), 0) AS revenue_cents,
+              COALESCE(SUM(${revenueOf('')}), 0) AS revenue_cents,
               COALESCE(SUM(counter_cents), 0) AS counter_cents
          FROM bookings
         WHERE status NOT IN ('cancelled', 'pending_payment') AND source <> 'event'
@@ -138,7 +150,8 @@ export async function getMonthlyAnalytics(month: string): Promise<MonthlyAnalyti
     await query<{ kept: string | null }>(
       `SELECT COALESCE(SUM(total_cents - refund_due_cents), 0) AS kept
          FROM bookings
-        WHERE status = 'cancelled' AND refund_due_cents IS NOT NULL AND source <> 'event'
+        -- A booking staff entered was paid at the counter, if at all: nothing is kept.
+        WHERE status = 'cancelled' AND refund_due_cents IS NOT NULL AND source = 'online'
           AND booking_date >= $1::date
           AND booking_date < ($1::date + INTERVAL '1 month')`,
       [start]
