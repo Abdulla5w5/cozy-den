@@ -11,6 +11,7 @@ import {
   previewCancel,
   listRefunds,
   setBookingRefunded,
+  setMoveRefunded,
   setBookingNotes,
   setCounterMoney,
   setBookingPrice,
@@ -324,6 +325,22 @@ staffRouter.put(
   async (req, res, next) => {
     try {
       await setBookingRefunded(Number(req.params.id), req.body.refunded, req.user!.sub);
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+// PUT /api/staff/moves/:id/refunded — a member's paid move that could not happen.
+staffRouter.put(
+  '/moves/:id/refunded',
+  requireStaff,
+  validate(idParam, 'params'),
+  validate(refundedSchema),
+  async (req, res, next) => {
+    try {
+      await setMoveRefunded(Number(req.params.id), req.body.refunded, req.user!.sub);
       res.json({ ok: true });
     } catch (err) {
       next(err);

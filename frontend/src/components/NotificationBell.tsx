@@ -110,7 +110,10 @@ export function NotificationBell({ authKey, isStaff = false }: { authKey: number
     // Amounts come as "KD 7.00" and are shown the site's way.
     const kd = /^KD (\d+)\.(\d{2})$/.exec(v);
     const shown = m
-      ? formatDay(m[1], lang) + (m[2] ? ` \u2066${m[2]}\u2069` : '')
+      ? formatDay(m[1], lang) +
+        (m[2] ? ` \u2066${m[2]}\u2069` : '') +
+        // The night's date: a start before 14:00 is the next morning.
+        (m[2] && Number(m[2].slice(0, 2)) < 14 ? ` (${t('wb.afterMidnight')})` : '')
       : kd
         ? money(Number(kd[1]) * 100 + Number(kd[2]))
         : v;
@@ -127,6 +130,8 @@ export function NotificationBell({ authKey, isStaff = false }: { authKey: number
       vars.length = n.data.hours === 2 ? t('wb.lengthTwo') : t('wb.length', { n: n.data.hours });
     }
     const s = t(key, vars);
+    // A Wanted post that needs a Game Master says so.
+    if (s !== key && part === 'body' && n.data.needsHost === true) return `${s} ${t('notif.needsHost')}`;
     if (s !== key) return s;
     return part === 'title' ? t('notif.generic') : '';
   }

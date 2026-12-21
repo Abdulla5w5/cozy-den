@@ -10001,3 +10001,39 @@ button:where(.link:not(.danger), .tabs .active):hover:not(:disabled) {
     justify-self: start;
   }
 }
+
+/* My Bookings: a member's own booking, cancelled or moved online. */
+.booking-own-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1rem;
+  margin-top: 0.6rem;
+}
+.own-panel {
+  margin-top: 0.75rem;
+  padding-top: 0.75rem;
+  border-top: 2px dashed var(--outline-variant);
+}
+.own-panel .row {
+  flex-wrap: wrap;
+}
+/* Text links on a member's own booking stay links in dark mode too. */
+[data-theme='dark'] .booking-own-actions button.link,
+[data-theme='dark'] .own-panel button.link,
+[data-theme='dark'] .booking-own-actions button.link:hover:not(:disabled),
+[data-theme='dark'] .own-panel button.link:hover:not(:disabled) {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  color: var(--orange);
+}
+[data-theme='dark'] .booking-own-actions button.link.danger {
+  color: var(--bad);
+}
+.booking-own-actions .link.danger {
+  color: var(--bad);
+}
+/* A card with a form open stays still under the pointer. */
+.feature-card.has-panel:hover {
+  transform: none;
+}

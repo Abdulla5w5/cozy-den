@@ -5,6 +5,8 @@ import {
   RedirectChargeRequest,
 } from './PaymentProvider';
 import { TAP_CHARGE_EXPIRY_MINUTES } from './constants';
+import { ApiError } from '../middleware/error';
+import { fetch as relayFetch, ProxyAgent } from 'undici';
 
 /**
  * Tap Payments (https://tap.company) — the Kuwait/GCC gateway.
@@ -52,11 +54,19 @@ export class TapPaymentProvider implements PaymentProvider {
   readonly name = 'tap';
   readonly kind = 'redirect' as const;
 
+  /** Set when Tap calls must leave through the relay with the whitelisted IP. */
+  private readonly relay?: ProxyAgent;
+
   constructor(
     private readonly secretKey: string,
     private readonly apiBase = 'https://api.tap.company/v2',
+    proxyUrl?: string,
   ) {
     if (!secretKey) throw new Error('TapPaymentProvider requires TAP_SECRET_KEY');
+    if (proxyUrl) {
+      this.relay = new ProxyAgent(proxyUrl);
+      console.log(`[tap] calls go through the relay at ${new URL(proxyUrl).host}`);
+    }
   }
 
   // Direct charge is not supported by a redirect gateway.
@@ -65,15 +75,21 @@ export class TapPaymentProvider implements PaymentProvider {
   }
 
   private async call(path: string, init?: RequestInit): Promise<TapCharge> {
-    const res = await fetch(`${this.apiBase}${path}`, {
-      ...init,
+    const url = `${this.apiBase}${path}`;
+    const options = {
+      method: init?.method,
+      body: init?.body as string | undefined,
       headers: {
         Authorization: `Bearer ${this.secretKey}`,
         'Content-Type': 'application/json',
         Accept: 'application/json',
-        ...(init?.headers ?? {}),
+        ...((init?.headers as Record<string, string>) ?? {}),
       },
-    });
+    };
+    // Through the relay (the whitelisted IP) when one is set; direct otherwise.
+    const res = this.relay
+      ? await relayFetch(url, { ...options, dispatcher: this.relay })
+      : await fetch(url, options);
     const text = await res.text();
     let body: unknown;
     try {
@@ -86,9 +102,29 @@ export class TapPaymentProvider implements PaymentProvider {
       const msg =
         (body as { errors?: { description?: string }[] }).errors?.[0]?.description ??
         `Tap API ${res.status}`;
+      console.error(`[tap] ${init?.method ?? 'GET'} ${path.split('/')[1]} refused (${res.status}): ${msg}`);
       throw new Error(`Tap request failed: ${msg}`);
     }
     return body as TapCharge;
+  }
+
+  /**
+   * Opening a charge: when Tap refuses, the customer is told plainly that paying
+   * online is down rather than "Internal server error" (Tap's reason is logged).
+   * Only here: a failed re-check of an existing charge stays an ordinary error.
+   */
+  private async open(path: string, init: RequestInit): Promise<TapCharge> {
+    try {
+      return await this.call(path, init);
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith('Tap request failed')) {
+        throw new ApiError(
+          503,
+          'Online payment is not available right now. Please try again a little later, or message us on WhatsApp to book.',
+        );
+      }
+      throw err;
+    }
   }
 
   async createCharge(req: RedirectChargeRequest): Promise<RedirectCharge> {
@@ -102,7 +138,7 @@ export class TapPaymentProvider implements PaymentProvider {
       throw new Error('Tap charge expiry must be between 5 and 60 minutes.');
     }
 
-    const charge = await this.call('/charges', {
+    const charge = await this.open('/charges', {
       method: 'POST',
       body: JSON.stringify({
         amount,

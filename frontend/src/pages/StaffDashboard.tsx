@@ -617,6 +617,7 @@ function TodayTab() {
                 <td colSpan={11}>
                   <ChangeBooking
                     bookingId={b.id}
+                    date={date}
                     guestName={b.guestName}
                     onRefresh={fetchBookings}
                     onClose={() => setChangeOpen(null)}
@@ -926,12 +927,15 @@ interface PriceChange {
  */
 function ChangeBooking({
   bookingId,
+  date,
   guestName,
   onRefresh,
   onClose,
   onChanged,
 }: {
   bookingId: number;
+  /** The night it is listed on: a member may move it to another night meanwhile. */
+  date: string;
   guestName: string;
   onRefresh: () => void;
   onClose: () => void;
@@ -1144,6 +1148,7 @@ function ChangeBooking({
             durationMin: original.durationMin,
             partySize: original.partySize,
             half: original.half,
+            date,
           },
         },
       );
@@ -1803,6 +1808,7 @@ function TableFloorView({
                         {changing === b.id && canEdit(b, date) && (
                           <ChangeBooking
                             bookingId={b.id}
+                            date={date}
                             guestName={b.guestName}
                             onRefresh={onRefresh}
                             onClose={() => setChanging(null)}

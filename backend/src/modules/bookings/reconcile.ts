@@ -10,6 +10,7 @@ import {
   listStaleSeatHolds,
   releaseSeats,
 } from '../events/events.service';
+import { expireMove, finalizeMoveCharge, listStaleMoves, recheckReleasedMoves } from './bookings.customer';
 import {
   finalizeListingCharge,
   listStaleListingHolds,
@@ -260,6 +261,8 @@ export function startReconciler(intervalMs = 2 * 60 * 1000): void {
         finalizeListingCharge,
         releaseListing,
       );
+      await reconcileHolds('booking moves', listStaleMoves, finalizeMoveCharge, expireMove);
+      await recheckReleasedMoves();
     } catch (err) {
       console.error('[reconcile] sweep error', err);
     } finally {

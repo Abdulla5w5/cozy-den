@@ -17,7 +17,7 @@ function build(): PaymentProvider {
       if (!env.tapSecretKey) {
         throw new Error('PAYMENT_PROVIDER=tap requires TAP_SECRET_KEY');
       }
-      return new TapPaymentProvider(env.tapSecretKey, env.tapApiBase);
+      return new TapPaymentProvider(env.tapSecretKey, env.tapApiBase, env.tapProxyUrl);
     default:
       throw new Error(`Unknown PAYMENT_PROVIDER: ${env.paymentProvider}`);
   }

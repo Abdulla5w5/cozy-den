@@ -122,6 +122,8 @@ export const changeBookingSchema = z
         durationMin: z.number().int(),
         partySize: z.number().int(),
         half: z.number().int().nullable().optional(),
+        // The night it was on: a member may have moved it to another day since.
+        date: z.string().max(10).optional(),
       })
       .optional(),
   })

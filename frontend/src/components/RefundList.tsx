@@ -4,6 +4,8 @@ import { useI18n } from '../i18n';
 import { clock12 } from '../clock12';
 
 interface Refund {
+  /** 'move': paid to move a booking, and the move could not happen. */
+  kind?: 'booking' | 'move';
   id: number;
   code: string;
   guestName: string;
@@ -17,6 +19,8 @@ interface Refund {
   refunded: boolean;
 }
 
+const keyOf = (r: Refund) => `${r.kind ?? 'booking'}-${r.id}`;
+
 /**
  * Table bookings staff cancelled that owe the customer money. Nothing is sent
  * from here: staff refund in Tap, then tick the booking off. The owed ones stay
@@ -26,9 +30,9 @@ export function RefundList({ refreshKey }: { refreshKey: number }) {
   const { t, money } = useI18n();
   const [rows, setRows] = useState<Refund[] | null>(null);
   const [failed, setFailed] = useState(false);
-  const [busy, setBusy] = useState<number | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
   // A tick shown at once, while it saves.
-  const [ticking, setTicking] = useState<{ id: number; value: boolean } | null>(null);
+  const [ticking, setTicking] = useState<{ key: string; value: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback((): Promise<boolean> => {
@@ -52,10 +56,12 @@ export function RefundList({ refreshKey }: { refreshKey: number }) {
 
   async function tick(r: Refund, value: boolean) {
     setError(null);
-    setBusy(r.id);
-    setTicking({ id: r.id, value });
+    setBusy(keyOf(r));
+    setTicking({ key: keyOf(r), value });
     try {
-      await api.put(`/staff/bookings/${r.id}/refunded`, { refunded: value });
+      await api.put(r.kind === 'move' ? `/staff/moves/${r.id}/refunded` : `/staff/bookings/${r.id}/refunded`, {
+        refunded: value,
+      });
     } catch (e) {
       setError(e instanceof Error ? e.message : t('staff.wbActionFailed'));
     }
@@ -89,9 +95,9 @@ export function RefundList({ refreshKey }: { refreshKey: number }) {
   const total = owed.reduce((s, r) => s + r.refundDueCents, 0);
 
   const line = (r: Refund) => {
-    const value = ticking?.id === r.id ? ticking.value : r.refunded;
+    const value = ticking?.key === keyOf(r) ? ticking.value : r.refunded;
     return (
-      <li key={r.id} className="refund-row">
+      <li key={keyOf(r)} className="refund-row">
         <div>
           <strong>
             <bdi>{r.guestName}</bdi>
@@ -104,6 +110,7 @@ export function RefundList({ refreshKey }: { refreshKey: number }) {
             {t('staff.refundDue', { amount: money(r.refundDueCents) })}
           </span>{' '}
           <span className="muted">
+            {r.kind === 'move' && `${t('staff.refundMove')} · `}
             {t('staff.refundOf', { paid: money(r.paidCents) })}
             {r.keptCents > 0 ? ` · ${t('staff.refundKept', { kept: money(r.keptCents) })}` : ''}
           </span>

@@ -158,6 +158,12 @@ export interface Booking {
   checkinToken?: string | null;
   items: BookingItemView[];
   createdAt: string;
+  /** 1 or 2 for half of a shared table. */
+  half?: 1 | 2 | null;
+  /** The member's own bookings: moved once already, and what can be done online. */
+  rescheduled?: boolean;
+  canCancel?: boolean;
+  canMove?: boolean;
 }
 
 export interface StaffBooking {

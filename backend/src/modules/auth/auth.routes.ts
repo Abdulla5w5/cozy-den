@@ -13,6 +13,7 @@ import {
   UserRow,
 } from './auth.service';
 import { getBookingsByEmail } from '../bookings/bookings.service';
+import { ownBookingActions } from '../bookings/bookings.customer';
 import { requestPasswordReset, resetPassword } from './passwordReset';
 import {
   sendVerificationEmail,
@@ -118,7 +119,25 @@ authRouter.get('/bookings', requireAuth, async (req, res, next) => {
       res.json({ bookings: [], emailUnverified: true });
       return;
     }
-    res.json({ bookings: await getBookingsByEmail(req.user!.email, req.user!.sub) });
+    const bookings = await getBookingsByEmail(req.user!.email, req.user!.sub);
+    res.json({
+      // Only the member's own bookings (those with their code) can be changed online.
+      bookings: bookings.map((b) =>
+        b.verificationCode && b.rescheduled !== undefined
+          ? {
+              ...b,
+              ...ownBookingActions({
+                status: b.status,
+                source: b.source,
+                date: b.date,
+                timeSlot: b.timeSlot,
+                hostKind: b.hostKind,
+                rescheduled: b.rescheduled,
+              }),
+            }
+          : b,
+      ),
+    });
   } catch (err) {
     next(err);
   }

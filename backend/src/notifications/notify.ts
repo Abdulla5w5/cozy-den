@@ -22,7 +22,14 @@ export type NotificationKind =
   | 'wanted_cancelled'
   | 'wanted_cancelled_paid'
   | 'staff_wanted_refund'
-  | 'staff_refund_due';
+  | 'staff_refund_due'
+  | 'staff_wanted_pending'
+  | 'staff_booking_cancelled'
+  | 'staff_booking_moved'
+  | 'staff_move_refund'
+  | 'booking_cancelled'
+  | 'booking_cancelled_norefund'
+  | 'booking_moved';
 
 export interface NotifyInput {
   /** The account to show it to. Null for a guest, who only gets the email. */

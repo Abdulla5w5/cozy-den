@@ -68,6 +68,10 @@ export const env = {
   // Tap Payments. Secret key is server-only and must never reach the client.
   tapSecretKey: process.env.TAP_SECRET_KEY || undefined,
   tapApiBase: optional('TAP_API_BASE', 'https://api.tap.company/v2'),
+  // Tap only accepts calls from whitelisted server IPs. App Platform has no fixed
+  // outbound IP, so Tap calls go through a relay on the database Droplet (its
+  // fixed public IP is the one Tap has), over the private network. Unset: direct.
+  tapProxyUrl: process.env.TAP_PROXY_URL || undefined,
 
   // Google Sign-In. When unset, the /api/auth/google endpoint returns 503 and
   // the frontend Google button shows a "not configured" note.

@@ -12,7 +12,15 @@ import {
   findActiveCode,
   hasBookedBefore,
 } from '../promo/codes.service';
-import { optionalAuth } from '../../middleware/auth';
+import { optionalAuth, requireAuth } from '../../middleware/auth';
+import {
+  cancelOwnBooking,
+  finalizeMoveCharge,
+  moveOwnBooking,
+  ownMoveOptions,
+  previewOwnCancel,
+  previewOwnMove,
+} from './bookings.customer';
 import { getCodeFee } from '../../utils/pricing';
 import { isoDate } from '../../utils/dates';
 import {
@@ -97,6 +105,124 @@ bookingsRouter.post('/tap/webhook', async (req, res) => {
     // A 5xx makes Tap retry. Settling is idempotent, so a retry is safe, and
     // without one a payment that hit a database blip would never be settled.
     console.error('[tap] webhook handler failed', err);
+    res.status(500).json({ received: false });
+    return;
+  }
+  res.status(200).json({ received: true });
+});
+
+// ---------- A member's own booking: cancel, or move it once ----------
+
+const ownIdParam = z.object({ id: z.coerce.number().int().positive().max(2147483647) });
+const moveSchema = z.object({
+  date: isoDate(),
+  timeSlot: z.string().max(5),
+  // What the member was shown; refused if the price has changed since.
+  expectedPayCents: z.number().int().min(0).max(1000000).optional(),
+});
+const cancelSchema = z.object({ expectedRefundCents: z.number().int().min(0).max(1000000).optional() });
+const moveOptionsQuery = z.object({ date: isoDate() });
+
+// GET /api/bookings/mine/:id/move-options?date= — the starts it can move to.
+bookingsRouter.get(
+  '/mine/:id/move-options',
+  requireAuth,
+  validate(ownIdParam, 'params'),
+  validate(moveOptionsQuery, 'query'),
+  async (req, res, next) => {
+    try {
+      res.set('Cache-Control', 'no-store');
+      res.json({ starts: await ownMoveOptions(Number(req.params.id), req.user!.sub, String(req.query.date)) });
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+// GET /api/bookings/mine/:id/cancel-preview — what cancelling now gives back.
+bookingsRouter.get('/mine/:id/cancel-preview', requireAuth, validate(ownIdParam, 'params'), async (req, res, next) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    res.json(await previewOwnCancel(Number(req.params.id), req.user!.sub));
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/bookings/mine/:id/cancel — the refund is worked out again here.
+bookingsRouter.post('/mine/:id/cancel', requireAuth, validate(ownIdParam, 'params'), validate(cancelSchema), async (req, res, next) => {
+  try {
+    res.json(await cancelOwnBooking(Number(req.params.id), req.user!, req.body.expectedRefundCents));
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/bookings/mine/:id/move-preview — what moving to this time costs extra.
+bookingsRouter.post(
+  '/mine/:id/move-preview',
+  requireAuth,
+  validate(ownIdParam, 'params'),
+  validate(moveSchema),
+  async (req, res, next) => {
+    try {
+      res.json(await previewOwnMove(Number(req.params.id), req.user!.sub, req.body.date, req.body.timeSlot));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+// POST /api/bookings/mine/:id/move — moved now, or a payment page for the difference.
+bookingsRouter.post(
+  '/mine/:id/move',
+  bookingLimiter,
+  requireAuth,
+  validate(ownIdParam, 'params'),
+  validate(moveSchema),
+  async (req, res, next) => {
+    try {
+      const base = publicBase(req);
+      res.json(
+        await moveOwnBooking(
+          Number(req.params.id),
+          req.user!,
+          req.body.date,
+          req.body.timeSlot,
+          {
+            returnUrl: `${base}/api/bookings/move/return`,
+            webhookUrl: `${base}/api/bookings/move/webhook`,
+          },
+          req.body.expectedPayCents,
+        ),
+      );
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+// GET /api/bookings/move/return — the browser back from paying for a move.
+bookingsRouter.get('/move/return', async (req, res) => {
+  const site = publicBase(req);
+  const chargeId = String(req.query.tap_id || '');
+  if (!chargeId) return res.redirect(`${site}/account?move=error`);
+  try {
+    const outcome = await finalizeMoveCharge(chargeId);
+    return res.redirect(`${site}/account?move=${outcome}`);
+  } catch (err) {
+    console.error('[tap] move return failed', err);
+    return res.redirect(`${site}/account?move=error`);
+  }
+});
+
+// POST /api/bookings/move/webhook — settles a move even if the tab was closed.
+bookingsRouter.post('/move/webhook', async (req, res) => {
+  try {
+    const chargeId = String(req.body?.id || '');
+    if (chargeId) await finalizeMoveCharge(chargeId);
+  } catch (err) {
+    console.error('[tap] move webhook failed', err);
     res.status(500).json({ received: false });
     return;
   }

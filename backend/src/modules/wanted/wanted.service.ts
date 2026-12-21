@@ -7,6 +7,7 @@ import { isRealDate } from '../../utils/dates';
 import { isValidDuration, isValidStart, slotStartsAt } from '../../utils/slots';
 import { announceDecision, announceLatePayment, announceMovedToBuyer } from './wanted.notices';
 import { assignTable, HOST_REQUIRED, isHostRequiredName } from './wanted.tables';
+import { notifyStaff } from '../../notifications/notify';
 
 /**
  * The Wanted Board.
@@ -279,6 +280,20 @@ export async function createPost(memberId: number, input: CreatePostInput): Prom
   );
   const post = await getPublicPost(rows[0].id);
   if (!post) throw new ApiError(500, 'Post vanished after creation.');
+  // Every staff bell: a post is waiting for approval, flagged when it needs a
+  // Game Master (client answer 11B).
+  void notifyStaff({
+    kind: 'staff_wanted_pending',
+    data: {
+      game: post.gameTitle,
+      user: post.postedBy,
+      when: `${post.sessionDate ?? ''} ${post.startTime ?? ''}`.trim(),
+      needsHost: post.hostRequired && !post.hostName,
+      hostedBy: post.hostName,
+    },
+    link: '/staff/dashboard',
+    dedupeKey: `staff_wanted_pending:${post.id}`,
+  });
   return post;
 }
 

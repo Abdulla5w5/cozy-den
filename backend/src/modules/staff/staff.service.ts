@@ -355,6 +355,14 @@ export async function cancelBooking(
     [id, staffId, refund],
   );
   if (!rows[0]) throw new ApiError(409, 'Someone else just changed this booking. Refresh and try again.');
+  // A move the member was still paying for goes with it, freeing the time it held.
+  await query(
+    `WITH m AS (
+       UPDATE booking_reschedules SET status = 'cancelled', settled_at = now()
+        WHERE booking_id = $1 AND status = 'pending_payment' RETURNING hold_id)
+     DELETE FROM bookings WHERE id IN (SELECT hold_id FROM m WHERE hold_id IS NOT NULL)`,
+    [id],
+  );
   console.log(
     `[staff] booking ${id} cancelled by user ${staffId} ` +
       `(paid online ${rows[0].source === 'online' ? rows[0].total_cents : 0}, refund ${refund}, ` +
@@ -372,6 +380,8 @@ export async function cancelBooking(
 }
 
 export interface RefundRow {
+  /** 'move': a member paid to move a booking and the move could not happen. */
+  kind: 'booking' | 'move';
   id: number;
   code: string;
   guestName: string;
@@ -412,7 +422,8 @@ export async function listRefunds(): Promise<RefundRow[]> {
       ORDER BY (b.refunded_at IS NOT NULL), b.staff_cancelled_at
       LIMIT 200`,
   );
-  return rows.map((r) => ({
+  const bookings: RefundRow[] = rows.map((r) => ({
+    kind: 'booking',
     id: r.id,
     code: r.verification_code,
     guestName: r.guest_name,
@@ -426,6 +437,63 @@ export async function listRefunds(): Promise<RefundRow[]> {
     refunded: r.refunded,
     cancelledAt: r.staff_cancelled_at.toISOString(),
   }));
+  // Money paid for a move that could not happen: all of it goes back.
+  const { rows: moves } = await query<{
+    id: number;
+    verification_code: string;
+    guest_name: string;
+    guest_phone: string | null;
+    guest_email: string | null;
+    label: string;
+    d: string;
+    new_slot: string;
+    amount_cents: number;
+    refunded: boolean;
+    settled_at: Date;
+  }>(
+    `SELECT m.id, b.verification_code, b.guest_name, b.guest_phone, b.guest_email, t.label,
+            to_char(m.new_date, 'YYYY-MM-DD') AS d, m.new_slot,
+            COALESCE(m.taken_cents, m.amount_cents) AS amount_cents,
+            m.refunded_at IS NOT NULL AS refunded, COALESCE(m.settled_at, m.created_at) AS settled_at
+       FROM booking_reschedules m
+       JOIN bookings b ON b.id = m.booking_id
+       JOIN tables t ON t.id = b.table_id
+      WHERE m.status = 'paid_unapplied'
+        AND (m.refunded_at IS NULL OR m.refunded_at > now() - interval '14 days')
+      ORDER BY (m.refunded_at IS NOT NULL), m.settled_at
+      LIMIT 100`,
+  );
+  const moveRows: RefundRow[] = moves.map((r) => ({
+    kind: 'move',
+    id: r.id,
+    code: r.verification_code,
+    guestName: r.guest_name,
+    contact: r.guest_phone ?? r.guest_email ?? '',
+    tableLabel: r.label,
+    date: r.d,
+    timeSlot: r.new_slot,
+    paidCents: r.amount_cents,
+    refundDueCents: r.amount_cents,
+    keptCents: 0,
+    refunded: r.refunded,
+    cancelledAt: r.settled_at.toISOString(),
+  }));
+  return [...bookings, ...moveRows].sort(
+    (a, b) => Number(a.refunded) - Number(b.refunded) || a.cancelledAt.localeCompare(b.cancelledAt),
+  );
+}
+
+/** "I have refunded this in Tap" for a move's money, or undo a wrong tick. */
+export async function setMoveRefunded(id: number, refunded: boolean, staffId: number): Promise<void> {
+  const { rowCount } = await query(
+    `UPDATE booking_reschedules
+        SET refunded_at = CASE WHEN $2 THEN COALESCE(refunded_at, now()) END,
+            refunded_by = CASE WHEN $2 THEN COALESCE(refunded_by, $3) END
+      WHERE id = $1 AND status = 'paid_unapplied'`,
+    [id, refunded, staffId],
+  );
+  if (!rowCount) throw new ApiError(409, 'There is no refund to make here.');
+  console.log(`[staff] move ${id} refund marked ${refunded ? 'made' : 'not made'} by user ${staffId}`);
 }
 
 /** "I have refunded this in Tap", or undo a wrong tick. */

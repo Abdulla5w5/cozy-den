@@ -64,6 +64,8 @@ export interface BookingView {
   totalCents: number;
   /** False only for a staff booking entered before prices existed. */
   priced: boolean;
+  /** 1 or 2 for half of a shared table; null for the whole table. */
+  half: 1 | 2 | null;
   /** The private game host on this booking, if any, and their fee. The option
    *  is what the customer chose; the name is who was assigned. */
   hostKind: HostKind | null;
@@ -74,6 +76,11 @@ export interface BookingView {
   checkinToken: string | null;
   items: BookingItemView[];
   createdAt: string;
+  /** In a member's own list: moved online already (one move allowed). */
+  rescheduled?: boolean;
+  /** In a member's own list: what they can do with it online. */
+  canCancel?: boolean;
+  canMove?: boolean;
 }
 
 function yesterdayIso(): string {
@@ -1256,7 +1263,7 @@ const BOOKING_SELECT = `
          t.label || CASE WHEN b.half IS NOT NULL THEN ' (shared)' ELSE '' END AS table_label,
          to_char(b.booking_date, 'YYYY-MM-DD') AS booking_date,
          b.time_slot, b.guest_name, b.guest_email, b.guest_phone, b.verification_code, b.status,
-         b.source, b.table_fee_cents, b.total_cents, b.created_at, b.price_edited_at,
+         b.source, b.table_fee_cents, b.total_cents, b.created_at, b.price_edited_at, b.half,
          b.duration_min, b.party_size, b.host_fee_cents, b.host_kind, h.display_name AS host_name,
          b.checkin_token
     FROM bookings b
@@ -1283,6 +1290,7 @@ interface BookingRow {
   total_cents: number;
   created_at: Date;
   price_edited_at: Date | null;
+  half: 1 | 2 | null;
   duration_min: number;
   party_size: number;
 }
@@ -1347,6 +1355,7 @@ function hydrate(row: BookingRow, items: BookingItemView[]): BookingView {
     partySize: row.party_size,
     totalCents: row.total_cents,
     priced: hasPrice(row.source, row.total_cents, row.price_edited_at),
+    half: row.half,
     hostKind: row.host_kind,
     hostName: row.host_name,
     hostFeeCents: row.host_fee_cents,
@@ -1388,8 +1397,8 @@ export async function getBookingByCode(code: string): Promise<BookingView | null
  * account with someone's email is never enough to claim their table.
  */
 export async function getBookingsByEmail(email: string, userId: number): Promise<BookingView[]> {
-  const { rows } = await query<BookingRow & { user_id: number | null }>(
-    `${BOOKING_SELECT.replace('SELECT ', 'SELECT b.user_id, ')}
+  const { rows } = await query<BookingRow & { user_id: number | null; rescheduled: boolean }>(
+    `${BOOKING_SELECT.replace('SELECT ', 'SELECT b.user_id, b.rescheduled_at IS NOT NULL AS rescheduled, ')}
       WHERE b.user_id = $2 OR (b.user_id IS NULL AND lower(b.guest_email) = lower($1))
       ORDER BY b.booking_date DESC, b.time_slot DESC`,
     [email, userId]
@@ -1405,7 +1414,7 @@ export async function getBookingsByEmail(email: string, userId: number): Promise
   return rows.map((r) => {
     const view = hydrate(r, items.get(r.id) ?? []);
     return r.user_id === userId
-      ? view
+      ? { ...view, rescheduled: r.rescheduled }
       : { ...view, verificationCode: '', guestPhone: null, checkinToken: null };
   });
 }
@@ -1596,6 +1605,27 @@ async function quoteCurrent(row: ChangeableRow): Promise<number> {
 }
 
 /**
+ * A booking's price now, and at another date and start, at its own code's prices
+ * and today's rates: what a member's move costs extra (or saves). Same table,
+ * length and party.
+ */
+export async function quoteMove(
+  bookingId: number,
+  date: string,
+  slot: string,
+): Promise<{ before: number; after: number }> {
+  const { rows } = await query<ChangeableRow>(CHANGEABLE_SELECT, [bookingId]);
+  const row = rows[0];
+  if (!row) throw new ApiError(404, 'No booking matches.');
+  const { options } = await quoteOptionsFor(row);
+  const table = await assertTableExists(row.table_id, { activeOnly: false });
+  const seats = seatsFor(row.half, row.party_size, table);
+  const before = await quoteBooking(row.date, row.time_slot, row.duration_min, seats, options);
+  const after = await quoteBooking(date, slot, row.duration_min, seats, options);
+  return { before: before.totalCents, after: after.totalCents };
+}
+
+/**
  * What the booking now costs against what it cost as paid for, at the booking's
  * own code. Always measured from the booking as paid, however many changes came
  * in between. That baseline is priced at the rates of the first change, so a rate
@@ -1770,10 +1800,16 @@ export async function changeBooking(id: number, changes: BookingChanges, staffId
       if (changes.tableId === undefined && locked.table_id !== target) {
         throw new ApiError(409, 'Someone else just changed this booking. Check it and try again.');
       }
+      // A member can now move a booking to another night: staff's form was for
+      // the night it was read on.
+      if (locked.date !== before[0].date) {
+        throw new ApiError(409, 'Someone else just changed this booking. Check it and try again.');
+      }
       const seen = changes.expected;
       if (
         seen &&
-        (seen.tableId !== locked.table_id ||
+        ((seen.date !== undefined && seen.date !== locked.date) ||
+          seen.tableId !== locked.table_id ||
           seen.timeSlot !== locked.time_slot ||
           seen.durationMin !== locked.duration_min ||
           seen.partySize !== locked.party_size ||
