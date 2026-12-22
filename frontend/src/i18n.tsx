@@ -892,10 +892,10 @@ const dict: Record<string, { en: string; ar: string }> = {
     en: 'Our team takes a quick look, then your post goes up on the board.',
     ar: 'فريقنا يراجع المنشور بسرعة، وبعدها يظهر على اللوحة.',
   },
-  'wb.step3': { en: 'Players take seats', ar: 'اللاعبين يحجزون' },
+  'wb.step3': { en: 'Join free, then pay', ar: 'سجّل مجاناً وبعدها ادفع' },
   'wb.step3b': {
-    en: 'Other members reserve a seat each. When the seats are gone, the post is full.',
-    ar: 'الأعضاء يحجزون مقعد لكل واحد. ولما تخلص المقاعد يكتمل المنشور.',
+    en: 'Registering is free. Once the minimum number of players join, payment opens and everyone pays for their own seat by the time shown on the post (over 4 hours before the start). If too few pay, the session is cancelled and anyone who paid gets a full refund.',
+    ar: 'التسجيل مجاني. أول ما يكتمل الحد الأدنى من اللاعبين يفتح الدفع، وكل لاعب يدفع عن مقعده قبل الوقت المكتوب على المنشور (قبل الجلسة بأكثر من 4 ساعات). وإذا ما دفع العدد الكافي، تنلغي الجلسة واللي دفع ترجع له فلوسه كاملة.',
   },
   'wb.step4': {
     en: 'Come and play',

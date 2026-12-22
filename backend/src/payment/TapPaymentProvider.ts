@@ -50,6 +50,9 @@ const FAILED = new Set([
 // in yet, and it can still settle as CAPTURED. Treated as still in flight, so
 // the hold stays until Tap answers or the normal expiry releases it.
 
+/** Longest wait for one Tap call; the edge gives up at around a minute. */
+const TAP_TIMEOUT_MS = 20_000;
+
 export class TapPaymentProvider implements PaymentProvider {
   readonly name = 'tap';
   readonly kind = 'redirect' as const;
@@ -78,6 +81,8 @@ export class TapPaymentProvider implements PaymentProvider {
     const url = `${this.apiBase}${path}`;
     const options = {
       method: init?.method,
+      // A silent relay or gateway must fail before the edge gives up on us.
+      signal: AbortSignal.timeout(TAP_TIMEOUT_MS),
       body: init?.body as string | undefined,
       headers: {
         Authorization: `Bearer ${this.secretKey}`,
@@ -109,21 +114,24 @@ export class TapPaymentProvider implements PaymentProvider {
   }
 
   /**
-   * Opening a charge: when Tap refuses, the customer is told plainly that paying
-   * online is down rather than "Internal server error" (Tap's reason is logged).
+   * Opening a charge: when Tap refuses or cannot be reached, the customer is
+   * told plainly that paying online is down rather than "Internal server error" (Tap's reason is logged).
+   * 424, not 503: DigitalOcean's edge swallows a 503 and sends the browser a bare
+   * 504, so the customer never saw this message.
    * Only here: a failed re-check of an existing charge stays an ordinary error.
    */
   private async open(path: string, init: RequestInit): Promise<TapCharge> {
     try {
       return await this.call(path, init);
     } catch (err) {
-      if (err instanceof Error && err.message.startsWith('Tap request failed')) {
-        throw new ApiError(
-          503,
-          'Online payment is not available right now. Please try again a little later, or message us on WhatsApp to book.',
-        );
+      // A refusal is already logged in call(); a relay or network failure is not.
+      if (!(err instanceof Error && err.message.startsWith('Tap request failed'))) {
+        console.error('[tap] could not reach Tap to open a charge:', err);
       }
-      throw err;
+      throw new ApiError(
+        424,
+        'Online payment is not available right now. Please try again a little later, or message us on WhatsApp to book.',
+      );
     }
   }
 

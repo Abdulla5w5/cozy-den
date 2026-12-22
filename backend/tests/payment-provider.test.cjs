@@ -89,3 +89,49 @@ test('ABANDONED is a terminal failed Tap Charge', async () => {
   assert.equal(result.failed, true);
 });
 
+
+test('a refused charge reaches the customer as a clear message, not a 5xx the edge replaces', async () => {
+  global.fetch = async () => ({
+    ok: false,
+    status: 403,
+    text: async () => JSON.stringify({ errors: [{ description: 'Access denied' }] }),
+  });
+  const provider = new TapPaymentProvider('secret', 'https://tap.example/v2');
+  await assert.rejects(
+    provider.createCharge({
+      amountCents: 275,
+      currency: 'KWD',
+      description: 'Test',
+      redirectUrl: 'https://site.example/return',
+      webhookUrl: 'https://site.example/webhook',
+      customer: { name: 'Guest', email: 'guest@example.com' },
+    }),
+    (err) => {
+      assert.equal(err.status, 424);
+      assert.match(err.message, /^Online payment is not available right now/);
+      assert.doesNotMatch(err.message, /Access denied/);
+      return true;
+    },
+  );
+});
+
+test('an unreachable relay gives the same clear message, and calls carry a timeout', async () => {
+  let signal;
+  global.fetch = async (_url, init) => {
+    signal = init.signal;
+    throw new TypeError('fetch failed');
+  };
+  const provider = new TapPaymentProvider('secret', 'https://tap.example/v2');
+  const request = {
+    amountCents: 275,
+    currency: 'KWD',
+    description: 'Test',
+    redirectUrl: 'https://site.example/return',
+    webhookUrl: 'https://site.example/webhook',
+    customer: { name: 'Guest', email: 'guest@example.com' },
+  };
+  await assert.rejects(provider.createCharge(request), (err) => err.status === 424);
+  assert.ok(signal instanceof AbortSignal);
+  // Re-checking an existing charge stays an ordinary error: it must be retried.
+  await assert.rejects(provider.retrieveCharge('chg_test'), (err) => err.status === undefined);
+});

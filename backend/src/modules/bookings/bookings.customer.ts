@@ -365,7 +365,7 @@ export async function moveOwnBooking(
   if (overlapsOwn(b, date, slot)) throw new ApiError(409, OVERLAP_PAID);
   // Dearer: hold the new time on the same table, then take the difference.
   if (!paymentProvider.createCharge) {
-    throw new ApiError(503, 'Online payment is not available right now. Please contact the café to move it.');
+    throw new ApiError(424, 'Online payment is not available right now. Please contact the café to move it.');
   }
   // One move at a time: an earlier unpaid attempt gives way to this one.
   await releaseOpenMove(id, 'superseded');
