@@ -48,8 +48,20 @@ interface StaffPost {
     amountCents: number;
     paid: boolean;
     refunded: boolean;
+    /** The player cancelled their paid seat: owed back. */
+    withdrawn?: boolean;
   }[];
   cancelNote: string | null;
+  payMode?: 'group' | 'legacy';
+  gmRequested?: boolean;
+  registered?: number;
+  paidPlayers?: number;
+  waitlist?: number;
+  paymentOpen?: boolean;
+  confirmed?: boolean;
+  payDeadline?: string | null;
+  hostFeeCents?: number;
+  gmShareCents?: number;
   tableId: number | null;
   tableLabel: string | null;
   /** The Game Master, held with the table. */
@@ -134,8 +146,12 @@ export function StaffWanted() {
 
   const payments = (p: StaffPost) =>
     (p.seatBuyers ?? []).filter((b) => b.paid && b.amountCents > 0 && !b.refunded);
-  // A cancelled one stays current until everyone in it has been refunded.
-  const owed = (p: StaffPost) => (p.status === 'cancelled' ? payments(p) : []);
+  // A cancelled one stays current until everyone in it has been refunded; a
+  // seat a player cancelled is owed back whatever the session's state.
+  const owed = (p: StaffPost) => [
+    ...(p.status === 'cancelled' ? payments(p) : []),
+    ...(p.seatBuyers ?? []).filter((b) => b.withdrawn && b.amountCents > 0 && !b.refunded),
+  ];
 
   async function setRefunded(post: StaffPost, seatId: number, refunded: boolean) {
     setError(null);
@@ -234,6 +250,37 @@ export function StaffWanted() {
                 </>
               )}
             </p>
+            {p.payMode === 'group' && (
+              <p className="muted">
+                {t('staff.wbPhase', {
+                  registered: p.registered ?? 0,
+                  max: p.maxPlayers,
+                  paid: p.paidPlayers ?? 0,
+                  min: p.minPlayers,
+                })}
+                {' · '}
+                {t(p.confirmed ? 'staff.wbPhaseConfirmed' : p.paymentOpen ? 'staff.wbPhaseOpen' : 'staff.wbPhaseWaiting', {
+                  by: p.payDeadline
+                    ? `\u2068${new Date(p.payDeadline).toLocaleString(
+                        lang === 'ar' ? 'ar-KW-u-ca-gregory-nu-latn' : 'en-GB',
+                        {
+                          timeZone: 'Asia/Kuwait',
+                          weekday: 'short',
+                          day: 'numeric',
+                          month: 'short',
+                          hour: 'numeric',
+                          minute: '2-digit',
+                          hour12: true,
+                        },
+                      )}\u2069`
+                    : '',
+                })}
+                {(p.waitlist ?? 0) > 0 && ` · ${t('staff.wbWaitlist', { n: p.waitlist ?? 0 })}`}
+                {(p.hostFeeCents ?? 0) > 0 &&
+                  ` · ${t('staff.wbGmFee', { fee: siteMoney(p.hostFeeCents ?? 0), share: siteMoney(p.gmShareCents ?? 0) })}`}
+                {p.gmRequested && !p.hostName && p.status === 'pending' && ` · ${t('staff.wbGmAsked')}`}
+              </p>
+            )}
             {/* Seats are bought individually, so a listing can have several
                 payers. Staff run the session from this list. */}
             <p className="muted">
@@ -248,8 +295,12 @@ export function StaffWanted() {
                 {p.seatBuyers.map((b) => (
                   <li key={b.id}>
                     <bdi>{b.name}</bdi> — <bdi dir="ltr">{b.contact}</bdi> · {t('staff.wbSeatCount', { n: b.seats })}
-                    {b.paid ? ` · ${siteMoney(b.amountCents)}` : ` · ${t('staff.wbSeatPending')}`}
-                    {p.status === 'cancelled' && b.paid && b.amountCents > 0 && (
+                    {b.withdrawn
+                      ? ` · ${siteMoney(b.amountCents)} · ${t('staff.wbSeatWithdrawn')}`
+                      : b.paid
+                        ? ` · ${siteMoney(b.amountCents)}`
+                        : ` · ${t('staff.wbSeatPending')}`}
+                    {((p.status === 'cancelled' && b.paid) || b.withdrawn) && b.amountCents > 0 && (
                       <label className="terms-check wb-refund">
                         <input
                           type="checkbox"
@@ -277,7 +328,7 @@ export function StaffWanted() {
                 {p.hostIsPoster ? ` (${t('staff.wbHostPoster')})` : ''}
               </p>
             )}
-            {p.hostRequired && !p.hostName && p.status === 'pending' && (
+            {(p.hostRequired || p.gmRequested) && !p.hostName && p.status === 'pending' && (
               <p className="wb-error">{t('staff.wbHostRequired')}</p>
             )}
             {p.interested.length > 0 && (

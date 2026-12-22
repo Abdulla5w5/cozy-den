@@ -5,6 +5,7 @@ import { isValidDuration, isValidStart, slotHasStarted, slotStartsAt } from '../
 import { announceCancelled, announceMoved } from './wanted.notices';
 import { ENDED, STARTED, type PostStatus } from './wanted.service';
 import { syncWantedHold } from './wanted.tables';
+import { afterOpened, afterPromoted, confirmIfReady, openPaymentIfReady, promoteWaitlist, refreshHostFee } from './wanted.payments';
 
 /**
  * Staff moving or cancelling a session. Money is never moved here: people who
@@ -54,9 +55,11 @@ export async function changeSession(
       min_players: number;
       max_players: number;
       started: boolean;
+      pay_open: boolean;
     }>(
       `SELECT p.status, to_char(p.session_date, 'YYYY-MM-DD') AS d, p.start_time, p.duration_min,
-              p.min_players, p.max_players, ${STARTED} AS started
+              p.min_players, p.max_players, ${STARTED} AS started,
+              p.pay_mode = 'group' AND p.payment_opened_at IS NOT NULL AS pay_open
          FROM wanted_posts p WHERE p.id = $1 FOR UPDATE`,
       [id],
     );
@@ -88,7 +91,7 @@ export async function changeSession(
     }
 
     const { rows: seats } = await client.query<{ taken: string; paid: string; payable: string }>(
-      `SELECT COALESCE(sum(seats) FILTER (WHERE payment_state <> 'released'), 0)::text AS taken,
+      `SELECT COALESCE(sum(seats) FILTER (WHERE payment_state NOT IN ('released', 'withdrawn')), 0)::text AS taken,
               COALESCE(sum(seats) FILTER (WHERE payment_state = 'paid'), 0)::text AS paid,
               -- A released hold's payment page can still be paid for a while,
               -- at the price of the old length.
@@ -103,6 +106,11 @@ export async function changeSession(
     // Only when lowered: a late payment can oversell a post, which must still move.
     if (maxPlayers < taken && maxPlayers < post.max_players) {
       throw new ApiError(409, `${taken} seats are already taken, so the maximum cannot be lower.`);
+    }
+    // Once payment is open, the minimum and the length set what players pay
+    // (the Game Master share is split across the minimum).
+    if (post.pay_open && (minPlayers !== post.min_players || durationMin !== post.duration_min)) {
+      throw new ApiError(409, 'Payment has opened, so the minimum players and the length can no longer change.');
     }
     // The length is what people paid for.
     if (taken > 0 && durationMin !== post.duration_min) {
@@ -151,8 +159,13 @@ export async function changeSession(
         );
       }
     }
+    // A new length is a new Game Master fee (until payment opens).
+    await refreshHostFee(client, id);
     // The held table follows the session; if it is not free then, nothing changes.
-    if (moved) await syncWantedHold(client, id);
+    await syncWantedHold(client, id);
+    // A bigger maximum takes people off the waiting list; a smaller minimum can open payment.
+    const promoted = await promoteWaitlist(client, id);
+    const opened = await openPaymentIfReady(client, id);
     if (moved) {
       await client.query(
         `INSERT INTO wanted_post_changes (post_id, change_no, was_date, was_start, was_duration)
@@ -167,8 +180,14 @@ export async function changeSession(
     return {
       moved,
       changeNo: after[0].change_no,
+      promoted,
+      opened,
     };
   });
+  afterPromoted(id, result.promoted);
+  afterOpened(id, result.opened);
+  // A smaller minimum the paid players already meet confirms the session.
+  await confirmIfReady(id);
 
   console.log(
     `[wanted] session ${id} changed by user ${staffId}: ` +
@@ -231,7 +250,9 @@ export async function setSeatRefunded(
     const { rows } = await client.query(
       `SELECT p.id FROM wanted_posts p
         WHERE p.id = (SELECT post_id FROM wanted_post_seats WHERE id = $1)
-          AND p.status = 'cancelled' FOR UPDATE`,
+          AND (p.status = 'cancelled'
+               OR (SELECT payment_state FROM wanted_post_seats WHERE id = $1) = 'withdrawn')
+        FOR UPDATE`,
       [seatId],
     );
     if (!rows[0]) return 0;
@@ -239,7 +260,7 @@ export async function setSeatRefunded(
       `UPDATE wanted_post_seats
           SET refunded_at = CASE WHEN $2 THEN COALESCE(refunded_at, now()) END,
               refunded_by = CASE WHEN $2 THEN COALESCE(refunded_by, $3) END
-        WHERE id = $1 AND payment_state = 'paid' AND amount_cents > 0`,
+        WHERE id = $1 AND payment_state IN ('paid', 'withdrawn') AND amount_cents > 0`,
       [seatId, refunded, staffId],
     );
     return done.rowCount;

@@ -50,6 +50,20 @@ interface Post {
   /** Seats sold or held, and seats still going. */
   seatsTaken?: number;
   seatsLeft?: number;
+  /** The payment phase ('group'), or seats sold one by one ('legacy'). */
+  payMode?: 'group' | 'legacy';
+  gmRequested?: boolean;
+  registered?: number;
+  paidPlayers?: number;
+  waitlist?: number;
+  paymentOpen?: boolean;
+  confirmed?: boolean;
+  /** ISO time everything must be paid by: 4 hours before the start. */
+  payDeadline?: string | null;
+  hostFeeCents?: number;
+  gmShareCents?: number;
+  /** The share the next payer is charged now (the server counts payments in progress too). */
+  nextShareCents?: number;
 }
 
 interface Member {
@@ -78,10 +92,16 @@ function firstDate(): string {
 }
 
 export function WantedBoard() {
-  const { t } = useI18n();
+  const { t, money } = useI18n();
   const [posts, setPosts] = useState<Post[] | null>(null);
   const [mine, setMine] = useState<Post[]>([]);
   const [joined, setJoined] = useState<number[]>([]);
+  const [paidIn, setPaidIn] = useState<number[]>([]);
+  const [waitlistIn, setWaitlistIn] = useState<number[]>([]);
+  // A register / waiting-list / cancel request on its way, by post.
+  const [actingId, setActingId] = useState<number | null>(null);
+  // The same lock without waiting for a render: two taps in one frame.
+  const acting = useRef(false);
   const [member, setMember] = useState<Member | null>(null);
   const [reservingId, setReservingId] = useState<number | null>(null);
   // Null until the server has said which.
@@ -109,11 +129,15 @@ export function WantedBoard() {
 
   function loadMine() {
     api
-      .get<{ posts: Post[]; interestedIn: number[]; member: Member }>('/wanted/mine')
+      .get<{ posts: Post[]; interestedIn: number[]; member: Member; paidIn?: number[]; waitlistIn?: number[] }>(
+        '/wanted/mine',
+      )
       .then((r) => {
         setLoggedIn(true);
         setMine(r.posts);
         setJoined(r.interestedIn);
+        setPaidIn(r.paidIn ?? []);
+        setWaitlistIn(r.waitlistIn ?? []);
         setMember(r.member);
         setMineFailed(false);
       })
@@ -166,6 +190,7 @@ export function WantedBoard() {
             startTime: post.startTime,
             durationMin: post.durationMin,
             perPlayerCents: post.perPlayerCents,
+            ...(post.payMode === 'group' ? { shareCents: post.nextShareCents ?? 0 } : {}),
           },
         },
       );
@@ -183,6 +208,33 @@ export function WantedBoard() {
     }
     paying.current = false;
     setReservingId(null);
+  }
+
+  /** Register, join or leave the waiting list, or cancel a paid seat. */
+  async function act(id: number, what: 'register' | 'wait' | 'unwait' | 'cancelSeat') {
+    if (acting.current || paying.current) return;
+    if (what === 'cancelSeat' && !window.confirm(t('wb.g.cancelSeatConfirm'))) return;
+    acting.current = true;
+    setCardNote(null);
+    setActingId(id);
+    try {
+      if (what === 'register') await api.post(`/wanted/${id}/interest`, {});
+      else if (what === 'wait') await api.post(`/wanted/${id}/waitlist`, {});
+      else if (what === 'unwait') await api.del(`/wanted/${id}/waitlist`);
+      else {
+        const r = await api.post<{ refundCents: number }>(`/wanted/${id}/cancel-seat`, {});
+        setCardNote({ id, text: t('wb.g.seatCancelled', { amount: money(r.refundCents) }), bad: false });
+      }
+      if (what === 'register') setCardNote({ id, text: t('wb.g.youRegistered'), bad: false });
+      if (what === 'wait') setCardNote({ id, text: t('wb.g.waitJoined'), bad: false });
+      loadBoard();
+      loadMine();
+    } catch (e) {
+      setCardNote({ id, text: e instanceof Error ? e.message : t('wb.failed'), bad: true });
+    } finally {
+      acting.current = false;
+      setActingId(null);
+    }
   }
 
   async function withdraw(id: number) {
@@ -297,6 +349,18 @@ export function WantedBoard() {
               <PostCard
                 key={p.id}
                 post={p}
+                me={
+                  loggedIn === true
+                    ? {
+                        poster: mine.some((m) => m.id === p.id),
+                        registered: joined.includes(p.id),
+                        paid: paidIn.includes(p.id),
+                        waitlisted: waitlistIn.includes(p.id),
+                      }
+                    : null
+                }
+                onAct={(what) => act(p.id, what)}
+                acting={actingId === p.id}
                 canReserve={loggedIn === true && p.status === 'open' && !p.started && (p.seatsLeft ?? 0) > 0}
                 onWithdraw={joined.includes(p.id) ? () => withdraw(p.id) : undefined}
                 onReserve={(seats) => reserve(p, seats)}
@@ -435,7 +499,14 @@ function PostCard({
   locked,
   withdrawing,
   note,
+  me,
+  onAct,
+  acting,
 }: {
+  /** The signed-in member's place in this session; null when signed out. */
+  me?: { poster: boolean; registered: boolean; paid: boolean; waitlisted: boolean } | null;
+  onAct?: (what: 'register' | 'wait' | 'unwait' | 'cancelSeat') => void;
+  acting?: boolean;
   post: Post;
   /** The member's own posts, which may be waiting or rejected. */
   showStatus?: boolean;
@@ -471,11 +542,13 @@ function PostCard({
     ],
     ['⏳', t('wb.sessionLength'), lengthText(length)],
     ['👥', t('wb.playersLabel'), t('wb.players', { min: post.minPlayers, max: post.maxPlayers })],
-    [
-      '🪑',
-      t('wb.seats'),
-      t('wb.seatsTaken', { taken: post.seatsTaken ?? 0, left: seatsLeft }),
-    ],
+    post.payMode === 'group'
+      ? [
+          '🪑',
+          t('wb.seats'),
+          t('wb.g.progress', { registered: post.registered ?? 0, min: post.minPlayers, max: post.maxPlayers }),
+        ]
+      : ['🪑', t('wb.seats'), t('wb.seatsTaken', { taken: post.seatsTaken ?? 0, left: seatsLeft })],
     ...(post.perPlayerCents
       ? ([['💳', t('wb.fee'), t('wb.perPlayer', { amount: money(post.perPlayerCents) })]] as [
           string,
@@ -523,7 +596,25 @@ function PostCard({
           </li>
         ))}
       </ul>
-      {post.status === 'cancelled' ? null : post.ended ? (
+      {post.payMode === 'group' &&
+      post.status !== 'pending' &&
+      post.status !== 'rejected' &&
+      !post.ended &&
+      !post.started &&
+      post.status !== 'cancelled' ? (
+        <GroupActions
+          post={post}
+          me={me ?? null}
+          onAct={onAct}
+          acting={acting}
+          onPay={() => onReserve?.(1)}
+          reserving={reserving}
+          locked={locked}
+          showOnly={showStatus}
+          onWithdraw={onWithdraw}
+          withdrawing={withdrawing}
+        />
+      ) : post.status === 'cancelled' ? null : post.ended ? (
         <span className="pill">{t('wb.ended')}</span>
       ) : post.status === 'pending' || post.status === 'rejected' ? null : post.started ? (
         <span className="pill">{t('wb.started')}</span>
@@ -565,7 +656,7 @@ function PostCard({
           {note.text}
         </p>
       )}
-      {onWithdraw && (
+      {onWithdraw && post.payMode !== 'group' && (
         <p className="wb-joined">
           {t('wb.youAreIn')}{' '}
           <button type="button" className="link danger" onClick={onWithdraw} disabled={withdrawing}>
@@ -574,6 +665,175 @@ function PostCard({
         </p>
       )}
     </article>
+  );
+}
+
+/**
+ * The payment phase on a card: register free; once the minimum have registered,
+ * pay your share by the deadline; confirmed once the minimum have paid; a
+ * waiting list when full; a paid seat can be cancelled (the server decides when).
+ */
+function GroupActions({
+  post,
+  me,
+  onAct,
+  acting,
+  onPay,
+  reserving,
+  locked,
+  showOnly,
+  onWithdraw,
+  withdrawing,
+}: {
+  post: Post;
+  me: { poster: boolean; registered: boolean; paid: boolean; waitlisted: boolean } | null;
+  onAct?: (what: 'register' | 'wait' | 'unwait' | 'cancelSeat') => void;
+  acting?: boolean;
+  onPay: () => void;
+  reserving?: boolean;
+  locked?: boolean;
+  /** The member's own posts: the state only, no buttons. */
+  showOnly?: boolean;
+  onWithdraw?: () => void;
+  withdrawing?: boolean;
+}) {
+  const { t, money, lang } = useI18n();
+  const registered = post.registered ?? 0;
+  const paid = post.paidPlayers ?? 0;
+  const seat = post.perPlayerCents ?? 0;
+  // The first players up to the minimum carry the Game Master's fee.
+  // What the server will charge the next payer (payments in progress count too).
+  const share = post.nextShareCents ?? (paid < post.minPlayers ? post.gmShareCents ?? 0 : 0);
+  const deadline = post.payDeadline
+    ? new Date(post.payDeadline).toLocaleString(lang === 'ar' ? 'ar-KW-u-ca-gregory-nu-latn' : 'en-GB', {
+        timeZone: 'Asia/Kuwait',
+        weekday: 'short',
+        day: 'numeric',
+        month: 'short',
+        hour: 'numeric',
+        minute: '2-digit',
+      })
+    : '';
+  const pastDeadline = post.payDeadline ? Date.now() >= Date.parse(post.payDeadline) : false;
+  const inGame = !!me && (me.registered || (me.poster && !post.hostIsPoster));
+  const busy = !!acting || !!locked || !!withdrawing;
+
+  const state = post.confirmed ? (
+    <span className="pill wb-state wb-state-confirmed">{t('wb.g.confirmed')}</span>
+  ) : post.paymentOpen ? (
+    <>
+      <span className="pill wb-state wb-state-open">{t('wb.g.payOpenShort')}</span>
+      <p className="wb-joined">{t('wb.g.payOpen', { by: deadline, paid, min: post.minPlayers })}</p>
+    </>
+  ) : registered >= post.minPlayers ? (
+    <span className="pill wb-state wb-state-wait">{t('wb.g.awaitingTable')}</span>
+  ) : (
+    <span className="pill wb-state wb-state-wait">
+      {t('wb.g.waitingPlayers', { n: Math.max(0, post.minPlayers - registered) })}
+    </span>
+  );
+
+  const breakdown =
+    (post.gmShareCents ?? 0) > 0 ? (
+      <ul className="wb-breakdown">
+        <li>
+          {t('wb.g.gamingFee')} <strong>{money(seat)}</strong>
+        </li>
+        <li>
+          <span>
+            {t('wb.g.gmFee')}
+            {share === 0 && <small className="muted"> · {t('wb.g.gmCovered')}</small>}
+          </span>{' '}
+          <strong>{money(share)}</strong>
+        </li>
+        <li>
+          {t('wb.g.total')} <strong>{money(seat + share)}</strong>
+        </li>
+      </ul>
+    ) : null;
+
+  if (showOnly || !me) {
+    return (
+      <div className="wb-group">
+        {state}
+        {breakdown}
+      </div>
+    );
+  }
+  // The Game Master who posted it hosts it: nothing to pay.
+  if (me.poster && post.hostIsPoster) {
+    return (
+      <div className="wb-group">
+        {state}
+        <p className="wb-joined">{t('wb.g.youHost')}</p>
+      </div>
+    );
+  }
+
+  // A registered player's own abandoned payment still counts in seatsLeft until
+  // they retry, so it does not gate them; anyone else needs a free place.
+  const canPayNow =
+    !!post.paymentOpen && (post.confirmed || !pastDeadline) && (inGame || (post.seatsLeft ?? 0) > 0);
+  // A paid seat can be cancelled up to 24 hours before the start.
+  const startsAt = post.payDeadline ? Date.parse(post.payDeadline) + (4 * 60 + 25) * 60_000 : 0;
+  const canCancelSeat = startsAt - Date.now() >= 24 * 3600_000;
+  return (
+    <div className="wb-group">
+      {state}
+      {me.paid ? (
+        <p className="wb-joined">
+          {t('wb.g.youPaid')}{' '}
+          {canCancelSeat && (
+            <button type="button" className="link danger" disabled={busy} onClick={() => onAct?.('cancelSeat')}>
+              {t('wb.g.cancelSeat')}
+            </button>
+          )}
+        </p>
+      ) : inGame ? (
+        <>
+          {canPayNow ? (
+            <>
+              {breakdown}
+              <button className="cta" disabled={busy} onClick={onPay}>
+                {reserving ? t('bk.processing') : t('wb.g.payNow', { amount: money(seat + share) })}
+              </button>
+            </>
+          ) : (
+            <p className="muted">{t(post.paymentOpen && pastDeadline ? 'wb.g.payClosed' : 'wb.g.registeredWait')}</p>
+          )}
+          {me.registered && onWithdraw && (
+            <p className="wb-joined">
+              {t('wb.g.youRegistered')}{' '}
+              <button type="button" className="link danger" disabled={busy} onClick={onWithdraw}>
+                {t('wb.withdraw')}
+              </button>
+            </p>
+          )}
+        </>
+      ) : me.waitlisted ? (
+        <p className="wb-joined">
+          {t('wb.g.onWaitlist')}{' '}
+          <button type="button" className="link" disabled={busy} onClick={() => onAct?.('unwait')}>
+            {t('wb.g.leaveWaitlist')}
+          </button>
+        </p>
+      ) : post.confirmed && canPayNow ? (
+        <>
+          {breakdown}
+          <button className="cta" disabled={busy} onClick={onPay}>
+            {reserving ? t('bk.processing') : t('wb.g.joinPay', { amount: money(seat + share) })}
+          </button>
+        </>
+      ) : registered < post.maxPlayers && !post.confirmed ? (
+        <button className="cta" disabled={busy} onClick={() => onAct?.('register')}>
+          {acting ? t('bk.processing') : t('wb.g.register')}
+        </button>
+      ) : (
+        <button className="ghost button" disabled={busy} onClick={() => onAct?.('wait')}>
+          {acting ? t('bk.processing') : t('wb.g.joinWaitlist', { n: post.waitlist ?? 0 })}
+        </button>
+      )}
+    </div>
   );
 }
 
@@ -586,7 +846,7 @@ function PostForm({
   onMember: (m: Member) => void;
   onDone: () => void;
 }) {
-  const { t } = useI18n();
+  const { t, money } = useI18n();
   const lengthText = useLength();
   const [username, setUsername] = useState(member.username ?? '');
   const [games, setGames] = useState<Game[]>([]);
@@ -612,6 +872,25 @@ function PostForm({
   const hosting = asHost && canHost;
   const chosenTitle = gameId === '' ? gameName : games.find((g) => g.id === gameId)?.title ?? '';
   const needsHost = /clocktower/i.test(chosenTitle);
+  // A Game Master on request: what it costs, for a library game a host can run.
+  const [gmWanted, setGmWanted] = useState(false);
+  const [gmQuote, setGmQuote] = useState<{ available: boolean; feeCents: number } | null>(null);
+  useEffect(() => {
+    let active = true;
+    // The last quote stays on screen while the new one loads.
+    if (gameId === '' || hosting) {
+      setGmQuote(null);
+      return;
+    }
+    api
+      .get<{ available: boolean; feeCents: number }>(`/wanted/gm-quote?gameId=${gameId}&durationMin=${durationMin}`)
+      .then((q) => active && setGmQuote(q))
+      .catch(() => active && setGmQuote(null));
+    return () => {
+      active = false;
+    };
+  }, [gameId, durationMin, hosting]);
+  const gmOn = !hosting && !!gmQuote?.available && (gmWanted || needsHost);
   // Typed by hand it is not linked to a Game Master: it has to come from the list.
   const typedHostGame = gameId === '' && needsHost;
   const [busy, setBusy] = useState(false);
@@ -653,6 +932,7 @@ function PostForm({
         startTime: start,
         acknowledgmentConfirmed: ack,
         ...(hosting ? { asHost: true } : {}),
+        ...(gmOn ? { gmRequested: true } : {}),
       });
       onDone();
     } catch (err) {
@@ -773,6 +1053,28 @@ function PostForm({
       ) : (
         needsHost && !hosting && <p className="muted">{t('wb.needsHostNote')}</p>
       )}
+      {!hosting && gmQuote?.available && !needsHost && (
+        <label className="terms-check">
+          <input type="checkbox" checked={gmWanted} onChange={(e) => setGmWanted(e.target.checked)} />
+          <span>
+            {t('wb.g.askGm', {
+              fee: money(gmQuote.feeCents),
+              min: minPlayers,
+              share: money(Math.round(gmQuote.feeCents / Math.max(1, minPlayers))),
+            })}
+          </span>
+        </label>
+      )}
+      {gmOn && needsHost && (
+        <p className="muted">
+          {t('wb.g.gmIncluded', {
+            fee: money(gmQuote!.feeCents),
+            min: minPlayers,
+            share: money(Math.round(gmQuote!.feeCents / Math.max(1, minPlayers))),
+          })}
+        </p>
+      )}
+      <p className="muted">{t('wb.g.minNote')}</p>
       <p className="muted">{t('wb.noticeRule')}</p>
       <p className="muted">{t('wb.usernameHint')}</p>
 

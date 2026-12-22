@@ -289,8 +289,11 @@ export async function hostEarnings(month: string): Promise<HostEarnings[]> {
             COALESCE(sum(b.host_fee_cents) FILTER (WHERE b.source <> 'staff_manual'), 0)::int AS online,
             COALESCE(sum(b.host_fee_cents) FILTER (WHERE b.source = 'staff_manual'), 0)::int AS counter
        FROM bookings b JOIN hosts h ON h.user_id = b.host_id
-      -- Wanted Board sessions carry no host fee yet, so they stay out of pay.
-      WHERE b.status NOT IN ('cancelled', 'pending_payment') AND b.source <> 'event'
+      -- A Wanted Board session counts once it is confirmed (the minimum have paid).
+      WHERE b.status NOT IN ('cancelled', 'pending_payment')
+        AND (b.source <> 'event'
+             OR EXISTS (SELECT 1 FROM wanted_posts wp
+                         WHERE wp.id = b.wanted_post_id AND wp.confirmed_at IS NOT NULL))
         AND b.booking_date >= ($1 || '-01')::date
         AND b.booking_date < ($1 || '-01')::date + interval '1 month'
       GROUP BY h.user_id, h.display_name
@@ -405,7 +408,7 @@ export async function getMySchedule(hostId: number): Promise<{
             t.label, b.guest_name, b.guest_phone,
             CASE WHEN b.wanted_post_id IS NULL THEN b.party_size
                  ELSE (SELECT COALESCE(sum(s.seats), 0)::int FROM wanted_post_seats s
-                        WHERE s.post_id = b.wanted_post_id AND s.payment_state <> 'released') END
+                        WHERE s.post_id = b.wanted_post_id AND s.payment_state NOT IN ('released', 'withdrawn')) END
               AS party_size,
             b.status, b.host_fee_cents, b.wanted_post_id IS NOT NULL AS wanted
        FROM bookings b JOIN tables t ON t.id = b.table_id

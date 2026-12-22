@@ -1,6 +1,7 @@
 import type { PoolClient } from 'pg';
 import { query, withTransaction } from '../../db/pool';
 import { ApiError } from '../../middleware/error';
+import { afterOpened, openPaymentIfReady, refreshHostFee } from './wanted.payments';
 
 /**
  * The table a Wanted Board session holds. Like an event, it is an ordinary
@@ -24,12 +25,13 @@ export async function syncWantedHold(client: Pick<PoolClient, 'query'>, postId: 
   const { rows } = await client.query<{
     table_id: number | null;
     host_id: number | null;
+    host_fee_cents: number;
     d: string;
     start_time: string | null;
     duration_min: number;
     title: string;
   }>(
-    `SELECT p.table_id, p.host_id, to_char(p.session_date, 'YYYY-MM-DD') AS d, p.start_time, p.duration_min,
+    `SELECT p.table_id, p.host_id, p.host_fee_cents, to_char(p.session_date, 'YYYY-MM-DD') AS d, p.start_time, p.duration_min,
             COALESCE(g.title, p.game_name) AS title
        FROM wanted_posts p LEFT JOIN games g ON g.id = p.game_id WHERE p.id = $1`,
     [postId],
@@ -42,9 +44,9 @@ export async function syncWantedHold(client: Pick<PoolClient, 'query'>, postId: 
     await client.query(
       `INSERT INTO bookings
          (table_id, booking_date, time_slot, guest_name, guest_email, verification_code,
-          status, source, duration_min, party_size, wanted_post_id, host_id,
+          status, source, duration_min, party_size, wanted_post_id, host_id, host_fee_cents,
           table_fee_cents, items_total_cents, total_cents)
-       VALUES ($1,$2,$3,$4,$5,$6,'pending','event',$7,1,$8,$9,0,0,0)`,
+       VALUES ($1,$2,$3,$4,$5,$6,'pending','event',$7,1,$8,$9,$10,0,0,0)`,
       [
         p.table_id,
         p.d,
@@ -54,8 +56,9 @@ export async function syncWantedHold(client: Pick<PoolClient, 'query'>, postId: 
         `WB${postId}-${Date.now().toString(36).toUpperCase()}`,
         p.duration_min,
         postId,
-        // The Game Master's time is held with the table.
+        // The Game Master's time is held with the table, with their fee for pay.
         p.host_id,
+        p.host_id ? p.host_fee_cents : 0,
       ],
     );
     await client.query('RELEASE SAVEPOINT wanted_hold');
@@ -98,8 +101,11 @@ export async function assignTable(
     hosted_by_poster: boolean;
     game_id: number | null;
     host_required: boolean;
+    gm_requested: boolean;
+    payment_open: boolean;
   }>(
-    `SELECT p.host_id, p.hosted_by_poster, p.game_id,
+    `SELECT p.host_id, p.hosted_by_poster, p.game_id, p.gm_requested,
+            p.payment_opened_at IS NOT NULL AS payment_open,
             ${HOST_REQUIRED('g.title')} AS host_required
        FROM wanted_posts p LEFT JOIN games g ON g.id = p.game_id WHERE p.id = $1`,
     [postId],
@@ -107,6 +113,14 @@ export async function assignTable(
   const post = pr[0];
   if (!post) throw new ApiError(404, 'Post not found.');
   const host = hostId === undefined ? post.host_id : hostId;
+  // Players are already paying a share of this Game Master's fee: another host
+  // can take over at the same fee, but the session cannot lose its host.
+  if (post.payment_open && post.host_id !== null && host === null) {
+    throw new ApiError(409, 'Payment has opened, so the session must keep a Game Master. Choose another one instead.');
+  }
+  if (post.payment_open && tableId === null) {
+    throw new ApiError(409, 'Payment has opened, so the session needs a table. Pick another one instead.');
+  }
   // (One whose host was removed since can be given another.)
   if (post.hosted_by_poster && post.host_id !== null && host !== post.host_id) {
     throw new ApiError(409, 'This session is hosted by the Game Master who posted it.');
@@ -123,6 +137,9 @@ export async function assignTable(
   }
   if (host === null && post.host_required) {
     throw new ApiError(409, 'Blood on the Clocktower needs a Game Master. Choose one, with a table.');
+  }
+  if (host === null && post.gm_requested) {
+    throw new ApiError(409, 'This post asked for a Game Master. Choose one, with a table, or reject the post.');
   }
   if (host !== null && tableId === null) {
     throw new ApiError(409, "Choose a table too: the Game Master's time is held with the session's table.");
@@ -141,6 +158,7 @@ export async function assignTable(
     }
   }
   await client.query('UPDATE wanted_posts SET table_id = $2, host_id = $3 WHERE id = $1', [postId, tableId, host]);
+  await refreshHostFee(client, postId);
   await syncWantedHold(client, postId);
 }
 
@@ -192,7 +210,9 @@ export async function setPostTable(postId: number, tableId: number | null, hostI
       throw new ApiError(409, 'Only a session on the board can hold a table.');
     }
     await assignTable(client, postId, tableId, hostId);
-  });
+    // A table chosen later can be what payment was waiting for.
+    return openPaymentIfReady(client, postId);
+  }).then((opened) => afterOpened(postId, opened));
 }
 
 export interface PostHost {
@@ -215,15 +235,16 @@ export async function listHostsForPost(postId: number): Promise<{ hosts: PostHos
     game_id: number | null;
     start_time: string | null;
     host_required: boolean;
+    gm_requested: boolean;
   }>(
-    `SELECT p.host_id, p.hosted_by_poster, p.game_id, p.start_time,
+    `SELECT p.host_id, p.hosted_by_poster, p.game_id, p.start_time, p.gm_requested,
             ${HOST_REQUIRED('g.title')} AS host_required
        FROM wanted_posts p LEFT JOIN games g ON g.id = p.game_id WHERE p.id = $1`,
     [postId],
   );
   const post = pr[0];
   if (!post) throw new ApiError(404, 'Post not found.');
-  if (post.start_time === null) return { hosts: [], hostRequired: post.host_required, hostedByPoster: post.hosted_by_poster && post.host_id !== null };
+  if (post.start_time === null) return { hosts: [], hostRequired: post.host_required || post.gm_requested, hostedByPoster: post.hosted_by_poster && post.host_id !== null };
   const { rows } = await query<{ id: number; name: string; can_host: boolean; free: boolean; in_window: boolean }>(
     `SELECT h.user_id AS id, h.display_name AS name,
             EXISTS (SELECT 1 FROM host_games hg WHERE hg.host_id = h.user_id AND hg.game_id = p.game_id) AS can_host,
@@ -257,7 +278,7 @@ export async function listHostsForPost(postId: number): Promise<{ hosts: PostHos
       inWindow: r.in_window,
       current: r.id === post.host_id,
     })),
-    hostRequired: post.host_required,
+    hostRequired: post.host_required || post.gm_requested,
     hostedByPoster: post.hosted_by_poster && post.host_id !== null,
   };
 }

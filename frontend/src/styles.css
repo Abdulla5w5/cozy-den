@@ -10037,3 +10037,56 @@ button:where(.link:not(.danger), .tabs .active):hover:not(:disabled) {
 .feature-card.has-panel:hover {
   transform: none;
 }
+
+/* Wanted Board payment phase on a card. */
+.wb-group {
+  display: grid;
+  gap: 0.5rem;
+  justify-items: start;
+}
+.wb-breakdown {
+  display: grid;
+  gap: 0.15rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.85rem;
+}
+.wb-breakdown li {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  min-width: min(100%, 220px);
+}
+/* Group cards: the actions sit at the bottom, compact like the seat buttons,
+   and each state has its own colour. */
+.wb-group {
+  margin-top: auto;
+}
+.wb-group .cta,
+.wb-group .ghost.button {
+  padding: 0.5rem 0.7rem;
+  font-size: 0.9rem;
+}
+.wb-group .pill.wb-state {
+  border-radius: 10px;
+  white-space: normal;
+  text-align: start;
+}
+.wb-group .pill.wb-state-confirmed {
+  background: var(--green);
+  color: #fff;
+}
+.wb-group .pill.wb-state-open {
+  background: var(--yellow);
+  color: #242424;
+}
+.wb-group .pill.wb-state-wait {
+  background: var(--surface-low);
+  color: var(--ink);
+  border: 2px solid var(--outline-variant);
+}
+[data-theme='dark'] .wb-group .pill.wb-state-wait {
+  background: #161920;
+  color: var(--ink);
+}

@@ -12,10 +12,12 @@ import {
   listMyPosts,
   listPublicPosts,
   myInterestPostIds,
+  myPaymentState,
   registerInterest,
   releaseListing,
   withdrawInterest,
 } from './wanted.service';
+import { cancelPaidSeat, joinWaitlist, leaveWaitlist, quoteHostFee } from './wanted.payments';
 import { getWantedMember, setSubscribed, setUsername, unsubscribeByToken } from './wanted.members';
 import { isRealDate } from '../../utils/dates';
 import { isValidStart } from '../../utils/slots';
@@ -55,6 +57,8 @@ const createSchema = z.object({
   // schema failure before it ever reaches the service.
   // A Game Master posting a session they host themselves.
   asHost: z.boolean().optional(),
+  // Ask for a Game Master to host it (a paid add-on, shared by the players).
+  gmRequested: z.boolean().optional(),
   acknowledgmentConfirmed: z.literal(true, {
     errorMap: () => ({
       message: 'You must confirm you know this game and will lead the session.',
@@ -79,6 +83,7 @@ wantedRouter.get('/mine', requireAuth, async (req, res, next) => {
     res.json({
       posts: await listMyPosts(req.user!.sub),
       interestedIn: await myInterestPostIds(req.user!.sub),
+      ...(await myPaymentState(req.user!.sub)),
       member: await getWantedMember(req.user!.sub),
     });
   } catch (err) {
@@ -168,6 +173,49 @@ wantedRouter.delete(
   },
 );
 
+const gmQuoteQuery = z.object({
+  gameId: z.coerce.number().int().positive().max(2147483647),
+  durationMin: z.coerce.number().int().refine((m) => [120, 180, 240, 300, 360].includes(m), 'Pick a session length.'),
+});
+
+// GET /api/wanted/gm-quote?gameId=&durationMin= — what a Game Master would cost.
+wantedRouter.get('/gm-quote', validate(gmQuoteQuery, 'query'), async (req, res, next) => {
+  try {
+    res.json(await quoteHostFee(Number(req.query.gameId), Number(req.query.durationMin)));
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/wanted/:id/waitlist — join the waiting list of a full session.
+wantedRouter.post('/:id/waitlist', requireAuth, validate(idParam, 'params'), async (req, res, next) => {
+  try {
+    await joinWaitlist(Number(req.params.id), { id: req.user!.sub, name: req.user!.name, email: req.user!.email });
+    res.status(201).json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// DELETE /api/wanted/:id/waitlist — leave it.
+wantedRouter.delete('/:id/waitlist', requireAuth, validate(idParam, 'params'), async (req, res, next) => {
+  try {
+    await leaveWaitlist(Number(req.params.id), req.user!.sub);
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/wanted/:id/cancel-seat — cancel one's own paid seat for a refund.
+wantedRouter.post('/:id/cancel-seat', requireAuth, validate(idParam, 'params'), async (req, res, next) => {
+  try {
+    res.json(await cancelPaidSeat(Number(req.params.id), req.user!.sub));
+  } catch (err) {
+    next(err);
+  }
+});
+
 // ---------- Reserving a listing ----------
 
 const reserveSchema = z.object({
@@ -181,6 +229,7 @@ const reserveSchema = z.object({
       startTime: z.string().max(5).nullable(),
       durationMin: z.number().int(),
       perPlayerCents: z.number().int(),
+      shareCents: z.number().int().min(0).optional(),
     })
     .optional(),
 });

@@ -23,6 +23,7 @@ import { query } from '../db/pool';
 import { env } from '../config/env';
 import { notify } from './notify';
 import { sendDueWantedReminders } from '../modules/wanted/wanted.notices';
+import { sweepWantedPayments } from '../modules/wanted/wanted.payments';
 
 export const REMINDER_HOURS = 3;
 const BATCH = 50;
@@ -176,6 +177,12 @@ export function startReminders(intervalMs = 5 * 60 * 1000): void {
     try {
       const n = await sendDueWantedReminders();
       if (n > 0) console.log(`[reminders] sent ${n} Wanted Board reminder(s)`);
+      // The payment phase: reminders halfway to the deadline, and sessions not
+      // confirmed by it cancelled.
+      const w = await sweepWantedPayments();
+      if (w.reminded || w.cancelled) {
+        console.log(`[reminders] Wanted payments: ${w.reminded} reminded, ${w.cancelled} cancelled at the deadline`);
+      }
     } catch (err) {
       console.error('[reminders] Wanted Board sweep error', err);
     } finally {

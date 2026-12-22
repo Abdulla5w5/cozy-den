@@ -510,3 +510,203 @@ export async function announceLatePayment(holdId: number): Promise<void> {
     console.error(`[wanted] late payment notice for hold ${holdId} failed`, err);
   }
 }
+
+// ---------- The payment phase ----------
+
+/** The payment deadline (4 hours before the start), as Kuwait date and time. */
+async function deadlineText(postId: number): Promise<string> {
+  const { rows } = await query<{ t: string }>(
+    `SELECT to_char(lower(booking_window(p.session_date, p.start_time, p.duration_min))
+                    - interval '4 hours 25 minutes', 'YYYY-MM-DD at HH24:MI') AS t
+       FROM wanted_posts p WHERE p.id = $1`,
+    [postId],
+  );
+  return rows[0]?.t ?? '';
+}
+
+/** Registered players who have not paid yet (the poster too, unless they host it). */
+async function unpaidPlayers(postId: number): Promise<Person[]> {
+  const { rows } = await query<{ host_poster: boolean; member_id: number }>(
+    'SELECT hosted_by_poster AS host_poster, member_id FROM wanted_posts WHERE id = $1',
+    [postId],
+  );
+  if (!rows[0]) return [];
+  return (await people(postId)).filter(
+    (u) => u.seats === 0 && !(rows[0].host_poster && u.id === rows[0].member_id),
+  );
+}
+
+/** Never throws. */
+export async function announcePaymentOpen(postId: number): Promise<void> {
+  try {
+    const p = await facts(postId);
+    if (!p) return;
+    const by = await deadlineText(postId);
+    await tell(await unpaidPlayers(postId), `payment open on post ${postId}`, () => ({
+      kind: 'wanted_payment_open',
+      data: { postId: p.id, game: p.game, when: whenShort(p) },
+      link: '/wanted',
+      dedupeKey: `wanted_payment_open:${p.id}`,
+      subject: `Time to pay: ${p.game}, ${when(p)}`,
+      lines: [
+        `Enough players have registered for ${p.game} on ${when(p)}, so payment is now open.`,
+        `Pay for your seat on the Wanted Board by ${by} (Kuwait time). The session is confirmed once the minimum have paid; if they have not by then, it is cancelled and anyone who paid is refunded in full.`,
+        ...boardLink(),
+      ],
+    }));
+  } catch (err) {
+    console.error(`[wanted] payment-open notices for post ${postId} failed`, err);
+  }
+}
+
+/** Halfway to the deadline, to those still to pay. Never throws. */
+export async function announcePayReminder(postId: number): Promise<void> {
+  try {
+    const p = await facts(postId);
+    if (!p) return;
+    const by = await deadlineText(postId);
+    await tell(await unpaidPlayers(postId), `pay reminder on post ${postId}`, () => ({
+      kind: 'wanted_pay_reminder',
+      data: { postId: p.id, game: p.game, when: whenShort(p) },
+      link: '/wanted',
+      dedupeKey: `wanted_pay_reminder:${p.id}`,
+      subject: `Reminder: pay for ${p.game}, ${when(p)}`,
+      lines: [
+        `Your seat for ${p.game} on ${when(p)} is not paid yet. Please pay by ${by} (Kuwait time), or the session may be cancelled.`,
+        ...boardLink(),
+      ],
+    }));
+  } catch (err) {
+    console.error(`[wanted] pay reminders for post ${postId} failed`, err);
+  }
+}
+
+/** The minimum have paid. Never throws. */
+export async function announceConfirmed(postId: number): Promise<void> {
+  try {
+    const p = await facts(postId);
+    if (!p) return;
+    const unpaid = new Set((await unpaidPlayers(postId)).map((u) => u.id));
+    const everyone = (await people(postId)).filter((u) => u.seats > 0 || unpaid.has(u.id));
+    await tell(everyone, `confirmation of post ${postId}`, (u) => ({
+      kind: 'wanted_confirmed',
+      data: { postId: p.id, game: p.game, when: whenShort(p), paid: u.seats > 0 },
+      link: '/wanted',
+      dedupeKey: `wanted_confirmed:${p.id}`,
+      subject: `Confirmed: ${p.game}, ${when(p)}`,
+      lines:
+        u.seats > 0
+          ? [`Good news: ${p.game} on ${when(p)} is confirmed. Your QR pass is in My Bookings. See you there!`]
+          : [
+              `${p.game} on ${when(p)} is confirmed. You have not paid for your seat yet: pay on the Wanted Board to keep your place.`,
+              ...boardLink(),
+            ],
+    }));
+  } catch (err) {
+    console.error(`[wanted] confirmation notices for post ${postId} failed`, err);
+  }
+}
+
+/** A place opened and this member came off the waiting list. Never throws. */
+export async function announceWaitlistSpot(postId: number, memberId: number): Promise<void> {
+  try {
+    const p = await facts(postId);
+    if (!p) return;
+    const list = (await people(postId)).filter((u) => u.id === memberId);
+    const by = await deadlineText(postId);
+    await tell(list, `waiting-list place on post ${postId}`, () => ({
+      kind: 'wanted_waitlist_spot',
+      data: { postId: p.id, game: p.game, when: whenShort(p) },
+      link: '/wanted',
+      dedupeKey: `wanted_waitlist_spot:${p.id}:${Date.now()}`,
+      subject: `A place opened: ${p.game}, ${when(p)}`,
+      lines: [
+        `A place opened for ${p.game} on ${when(p)}, and you were next on the waiting list, so you are now registered.`,
+        `If payment is open, pay for your seat by ${by} (Kuwait time) to keep it.`,
+        ...boardLink(),
+      ],
+    }));
+  } catch (err) {
+    console.error(`[wanted] waiting-list notice on post ${postId} failed`, err);
+  }
+}
+
+/**
+ * A paid seat is to be refunded: the player cancelled it, or ('late') their
+ * payment arrived after the hold had lapsed. Tells them and staff. Never throws.
+ */
+export async function announceSeatCancelled(seatId: number, why: 'cancelled' | 'late' = 'cancelled'): Promise<void> {
+  try {
+    const { rows } = await query<{ post_id: number; member_id: number; name: string; email: string; amount_cents: number }>(
+      `SELECT s.post_id, s.member_id, u.name, u.email, s.amount_cents
+         FROM wanted_post_seats s JOIN users u ON u.id = s.member_id WHERE s.id = $1`,
+      [seatId],
+    );
+    const seat = rows[0];
+    const p = seat && (await facts(seat.post_id));
+    if (!p) return;
+    await notify({
+      userId: seat.member_id,
+      kind: 'wanted_seat_cancelled',
+      data: { postId: p.id, game: p.game, when: whenShort(p), amount: kd(seat.amount_cents) },
+      link: '/wanted',
+      dedupeKey: `wanted_seat_cancelled:${seatId}`,
+      email: {
+        to: seat.email,
+        subject: why === 'late' ? `Payment refunded: ${p.game}, ${when(p)}` : `Seat cancelled: ${p.game}, ${when(p)}`,
+        text: [
+          `Hi ${seat.name},`,
+          '',
+          why === 'late'
+            ? `Your payment for ${p.game} on ${when(p)} arrived after your place was released, so it does not count as a seat. We will refund ${kd(seat.amount_cents)} to your card within 5 working days. If you still want to play, pay again on the Wanted Board.`
+            : `Your seat for ${p.game} on ${when(p)} is cancelled. We will refund ${kd(seat.amount_cents)} to your card within 5 working days.`,
+          '',
+          supportLine(),
+          '',
+          'The Cozy Den',
+        ].join('\n'),
+      },
+    });
+    if (seat.amount_cents > 0) {
+      await notifyStaff({
+        kind: 'staff_wanted_refund',
+        data: { postId: p.id, game: p.game, name: seat.name, amount: kd(seat.amount_cents) },
+        link: '/staff/dashboard',
+        dedupeKey: `staff_wanted_refund:${seatId}`,
+      });
+    }
+  } catch (err) {
+    console.error(`[wanted] seat-cancel notices for seat ${seatId} failed`, err);
+  }
+}
+
+/** A confirmed session reached its deadline and these registered players had not paid. Never throws. */
+export async function announcePlaceReleased(postId: number, memberIds: number[]): Promise<void> {
+  if (memberIds.length === 0) return;
+  try {
+    const p = await facts(postId);
+    if (!p) return;
+    const list = (await people(postId)).filter((u) => memberIds.includes(u.id));
+    // people() only finds current members; these were just removed.
+    const { rows } = await query<Person>(
+      `SELECT u.id, u.name, CASE WHEN u.email_verified THEN u.email END AS email,
+              0 AS paid_cents, 0 AS ever_cents, 0 AS seats, now() AS joined_at
+         FROM users u WHERE u.id = ANY($1::int[])`,
+      [memberIds],
+    );
+    await tell([...list, ...rows.filter((r) => !list.some((u) => u.id === r.id))], `place released on post ${postId}`, () => ({
+      kind: 'wanted_place_released',
+      data: { postId: p.id, game: p.game, when: whenShort(p) },
+      link: '/wanted',
+      dedupeKey: `wanted_place_released:${p.id}`,
+      subject: `Your place was released: ${p.game}, ${when(p)}`,
+      lines: [
+        `${p.game} on ${when(p)} went ahead with the players who paid, and the time to pay has passed, so your unpaid place was released.`,
+        `If places are still free you can join and pay on the Wanted Board until it starts.`,
+        ...boardLink(),
+      ],
+    }));
+  } catch (err) {
+    console.error(`[wanted] place-released notices on post ${postId} failed`, err);
+  }
+}

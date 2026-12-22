@@ -5,9 +5,23 @@ import { emailSeatPass, newCheckinToken } from '../checkin/checkin.service';
 import { ApiError } from '../../middleware/error';
 import { isRealDate } from '../../utils/dates';
 import { isValidDuration, isValidStart, slotStartsAt } from '../../utils/slots';
-import { announceDecision, announceLatePayment, announceMovedToBuyer } from './wanted.notices';
+import { announceDecision, announceLatePayment, announceMovedToBuyer, announceSeatCancelled } from './wanted.notices';
 import { assignTable, HOST_REQUIRED, isHostRequiredName } from './wanted.tables';
 import { notifyStaff } from '../../notifications/notify';
+import {
+  afterOpened,
+  afterPromoted,
+  confirmIfReady,
+  gmShare,
+  openPaymentIfReady,
+  PAID_SEATS,
+  payCutoff,
+  payDeadline,
+  SHARE_SEATS,
+  promoteWaitlist,
+  quoteHostFee,
+  REGISTERED,
+} from './wanted.payments';
 
 /**
  * The Wanted Board.
@@ -77,6 +91,23 @@ export interface PublicPost {
   hostIsPoster: boolean;
   /** A game that is never run without a Game Master (Blood on the Clocktower). */
   hostRequired: boolean;
+  /** 'group': the payment phase (pay once the minimum register). 'legacy': seats sold one by one. */
+  payMode: 'group' | 'legacy';
+  /** The poster asked for a Game Master. */
+  gmRequested: boolean;
+  /** Registered players (the poster included, unless they host it), and paid ones. */
+  registered: number;
+  paidPlayers: number;
+  waitlist: number;
+  paymentOpen: boolean;
+  confirmed: boolean;
+  /** When everything must be paid by (4 hours before the start), ISO. */
+  payDeadline: string | null;
+  /** The Game Master's fee for the session, and one player's share of it (first players up to the minimum). */
+  hostFeeCents: number;
+  gmShareCents: number;
+  /** The share the next payer would be charged now (paid and paying seats count). */
+  nextShareCents: number;
   preferredDays: number[];
   status: PostStatus;
   interestCount: number;
@@ -98,6 +129,8 @@ export interface CreatePostInput {
   acknowledgmentConfirmed: boolean;
   /** A Game Master posting a session they will host themselves. */
   asHost?: boolean;
+  /** The poster asks for a Game Master to host it (a paid add-on). */
+  gmRequested?: boolean;
 }
 
 // Public projection. Deliberately selects no identity beyond the username.
@@ -105,13 +138,18 @@ const PUBLIC_SELECT = `
   SELECT p.id, p.game_id, COALESCE(g.title, p.game_name) AS game_title,
          p.duration_min,
          COALESCE((SELECT sum(s.seats) FROM wanted_post_seats s
-                    WHERE s.post_id = p.id AND s.payment_state <> 'released'), 0) AS seats_taken,
+                    WHERE s.post_id = p.id AND s.payment_state NOT IN ('released', 'withdrawn')), 0) AS seats_taken,
          p.min_players, p.max_players, p.session_type,
          p.preferred_days, p.session_date, p.status, p.created_at,
          p.start_time, ${STARTED} AS started, g.image_url,
          p.posted_by, ${ENDED} AS ended,
          gm.display_name AS host_name, p.hosted_by_poster,
          ${HOST_REQUIRED('g.title')} AS host_required,
+         p.pay_mode, p.gm_requested, p.host_fee_cents, p.payment_opened_at IS NOT NULL AS payment_open,
+         p.confirmed_at IS NOT NULL AS confirmed,
+         ${REGISTERED('p')}::int AS registered, ${PAID_SEATS('p')}::int AS paid_players,
+         (SELECT count(*)::int FROM wanted_post_waitlist w WHERE w.post_id = p.id) AS waitlist,
+         ${SHARE_SEATS('p')}::int AS filled,
          (SELECT count(*) FROM wanted_post_interests i WHERE i.post_id = p.id) AS interest_count
     FROM wanted_posts p
     LEFT JOIN games g ON g.id = p.game_id
@@ -136,6 +174,15 @@ interface PublicRow {
   host_name: string | null;
   hosted_by_poster: boolean;
   host_required: boolean;
+  pay_mode: 'group' | 'legacy';
+  gm_requested: boolean;
+  host_fee_cents: number;
+  payment_open: boolean;
+  confirmed: boolean;
+  registered: number;
+  paid_players: number;
+  waitlist: number;
+  filled: number;
   status: PostStatus;
   created_at: Date;
   interest_count: string;
@@ -186,6 +233,20 @@ function toPublic(r: PublicRow, rates: Rates, overrides: Map<string, number>): P
     // A Game Master who posted it and has since left the café no longer hosts it.
     hostIsPoster: r.hosted_by_poster && r.host_name !== null,
     hostRequired: r.host_required,
+    payMode: r.pay_mode,
+    gmRequested: r.gm_requested,
+    registered: r.registered,
+    paidPlayers: r.paid_players,
+    waitlist: r.waitlist,
+    paymentOpen: r.payment_open,
+    confirmed: r.confirmed,
+    payDeadline:
+      r.start_time && toDateString(r.session_date)
+        ? new Date(payCutoff(toDateString(r.session_date)!, r.start_time)).toISOString()
+        : null,
+    hostFeeCents: r.host_fee_cents,
+    gmShareCents: gmShare(r.host_fee_cents, r.min_players),
+    nextShareCents: r.filled < r.min_players ? gmShare(r.host_fee_cents, r.min_players) : 0,
     preferredDays: r.preferred_days,
     status: r.status,
     interestCount: Number(r.interest_count),
@@ -246,6 +307,21 @@ export async function createPost(memberId: number, input: CreatePostInput): Prom
     if (!rows[0]) throw new ApiError(403, 'Only a Game Master can host a session.');
     if (!rows[0].can) throw new ApiError(400, 'You are not set up to host this game. Ask the café to add it.');
   }
+  // A Game Master on request: only for a library game some host can run.
+  let gmRequested = input.gmRequested === true && input.asHost !== true;
+  if (input.gameId && !input.asHost) {
+    const { rows: g } = await query<{ needs: boolean }>(
+      `SELECT ${HOST_REQUIRED('title')} AS needs FROM games WHERE id = $1`,
+      [input.gameId],
+    );
+    // Blood on the Clocktower always has one.
+    if (g[0]?.needs) gmRequested = true;
+  }
+  if (gmRequested) {
+    if (!input.gameId) throw new ApiError(400, 'Pick the game from the library to ask for a Game Master.');
+    const q = await quoteHostFee(input.gameId, input.durationMin ?? 120);
+    if (!q.available) throw new ApiError(409, 'No Game Master is available for this game yet.');
+  }
 
   const { rows: poster } = await query<{ username: string | null }>(
     'SELECT username FROM users WHERE id = $1',
@@ -257,8 +333,9 @@ export async function createPost(memberId: number, input: CreatePostInput): Prom
     `INSERT INTO wanted_posts
        (member_id, game_id, game_name, min_players, max_players,
         session_type, preferred_days, session_date,
-        acknowledgment_confirmed, duration_min, start_time, posted_by, host_id, hosted_by_poster)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,TRUE,$9,$10,$11,$12,$13)
+        acknowledgment_confirmed, duration_min, start_time, posted_by, host_id, hosted_by_poster,
+        gm_requested)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,TRUE,$9,$10,$11,$12,$13,$14)
      RETURNING id`,
     [
       memberId,
@@ -276,6 +353,7 @@ export async function createPost(memberId: number, input: CreatePostInput): Prom
       poster[0].username,
       input.asHost === true ? memberId : null,
       input.asHost === true,
+      gmRequested,
     ],
   );
   const post = await getPublicPost(rows[0].id);
@@ -288,7 +366,7 @@ export async function createPost(memberId: number, input: CreatePostInput): Prom
       game: post.gameTitle,
       user: post.postedBy,
       when: `${post.sessionDate ?? ''} ${post.startTime ?? ''}`.trim(),
-      needsHost: post.hostRequired && !post.hostName,
+      needsHost: (post.hostRequired || post.gmRequested) && !post.hostName,
       hostedBy: post.hostName,
     },
     link: '/staff/dashboard',
@@ -338,6 +416,19 @@ export async function listMyPosts(memberId: number): Promise<PublicPost[]> {
   return rows.map((r) => toPublic(r, rates, overrides));
 }
 
+/** The posts a member has paid a seat on, and those whose waiting list they are on. */
+export async function myPaymentState(memberId: number): Promise<{ paidIn: number[]; waitlistIn: number[] }> {
+  const { rows: paid } = await query<{ post_id: number }>(
+    `SELECT DISTINCT post_id FROM wanted_post_seats WHERE member_id = $1 AND payment_state = 'paid'`,
+    [memberId],
+  );
+  const { rows: wait } = await query<{ post_id: number }>(
+    'SELECT post_id FROM wanted_post_waitlist WHERE member_id = $1',
+    [memberId],
+  );
+  return { paidIn: paid.map((r) => r.post_id), waitlistIn: wait.map((r) => r.post_id) };
+}
+
 /** Post ids this member has already registered interest in (to drive the UI). */
 export async function myInterestPostIds(memberId: number): Promise<number[]> {
   const { rows } = await query<{ post_id: number }>(
@@ -365,8 +456,12 @@ export async function registerInterest(
       status: PostStatus;
       max_players: number;
       expired: boolean;
+      pay_mode: string;
+      host_id: number | null;
+      registered: number;
     }>(
-      `SELECT p.id, p.member_id, p.status, p.max_players, ${STARTED} AS expired
+      `SELECT p.id, p.member_id, p.status, p.max_players, ${STARTED} AS expired,
+              p.pay_mode, p.host_id, 0 AS registered
          FROM wanted_posts p WHERE p.id = $1 FOR UPDATE`,
       [postId],
     );
@@ -378,6 +473,17 @@ export async function registerInterest(
     if (post.status !== 'open') throw new ApiError(409, 'This post is no longer accepting players.');
     if (post.member_id === member.id) {
       throw new ApiError(409, 'You posted this — you are already counted.');
+    }
+    if (post.host_id === member.id) throw new ApiError(409, 'You are hosting this session.');
+    // Counted after the lock: two registrations for the last place both see each other.
+    const { rows: regCount } = await client.query<{ n: number }>(
+      `SELECT ${REGISTERED('p')}::int AS n FROM wanted_posts p WHERE p.id = $1`,
+      [postId],
+    );
+    post.registered = regCount[0].n;
+    // Registrations stop at the maximum; the waiting list takes over.
+    if (post.pay_mode === 'group' && post.registered >= post.max_players) {
+      throw new ApiError(409, 'This session is full. Join the waiting list instead.');
     }
 
     try {
@@ -401,7 +507,11 @@ export async function registerInterest(
 
     // Interest no longer closes a listing: only paid seats do (confirmListing).
     // Otherwise a handful of accounts could shut out paying players.
+    await client.query('DELETE FROM wanted_post_waitlist WHERE post_id = $1 AND member_id = $2', [postId, member.id]);
+    // The minimum is in: payment opens for everyone registered.
+    const opened = await openPaymentIfReady(client, postId);
     await client.query('COMMIT');
+    afterOpened(postId, opened);
     return { interestCount: count, status: post.status };
   } catch (err) {
     await client.query('ROLLBACK');
@@ -411,13 +521,25 @@ export async function registerInterest(
   }
 }
 
-/** Take back a registration. Paid seats are separate and are not touched. */
+/** Take back a free registration. Refused while the member has a seat paid or being paid. */
 export async function withdrawInterest(postId: number, memberId: number): Promise<void> {
-  const { rowCount } = await query(
-    'DELETE FROM wanted_post_interests WHERE post_id = $1 AND member_id = $2',
-    [postId, memberId],
-  );
-  if (!rowCount) throw new ApiError(404, 'You are not registered on this post.');
+  // Free before paying. A paid seat is cancelled separately, by its own rules.
+  const promoted = await withTransaction(async (client) => {
+    await client.query('SELECT 1 FROM wanted_posts WHERE id = $1 FOR UPDATE', [postId]);
+    const { rows: paid } = await client.query(
+      `SELECT 1 FROM wanted_post_seats
+        WHERE post_id = $1 AND member_id = $2 AND payment_state IN ('paid', 'pending_payment')`,
+      [postId, memberId],
+    );
+    if (paid[0]) throw new ApiError(409, 'You have paid (or are paying) for a seat. Cancel the seat instead.');
+    const { rowCount } = await client.query(
+      'DELETE FROM wanted_post_interests WHERE post_id = $1 AND member_id = $2',
+      [postId, memberId],
+    );
+    if (!rowCount) throw new ApiError(404, 'You are not registered on this post.');
+    return promoteWaitlist(client, postId);
+  });
+  afterPromoted(postId, promoted);
 }
 
 // ---------- Staff-only views ----------
@@ -437,6 +559,8 @@ export interface StaffPost extends PublicPost {
     amountCents: number;
     paid: boolean;
     refunded: boolean;
+    /** The player cancelled their paid seat: the money is owed back. */
+    withdrawn: boolean;
   }[];
   /** What staff told the players when they cancelled. */
   cancelNote: string | null;
@@ -461,7 +585,7 @@ export async function listPostsForStaff(status?: PostStatus): Promise<StaffPost[
     `SELECT p.id, p.game_id, COALESCE(g.title, p.game_name) AS game_title,
             p.duration_min,
             COALESCE((SELECT sum(s.seats) FROM wanted_post_seats s
-                       WHERE s.post_id = p.id AND s.payment_state <> 'released'), 0) AS seats_taken,
+                       WHERE s.post_id = p.id AND s.payment_state NOT IN ('released', 'withdrawn')), 0) AS seats_taken,
             p.min_players, p.max_players, p.session_type,
             p.preferred_days, p.session_date, p.status, p.created_at,
             p.start_time, ${STARTED} AS started, ${ENDED} AS ended, g.image_url,
@@ -471,7 +595,12 @@ export async function listPostsForStaff(status?: PostStatus): Promise<StaffPost[
             u.name AS poster_name, u.email AS poster_email, p.cancel_note,
             p.table_id, tb.label AS table_label,
             p.host_id, gm.display_name AS host_name, p.hosted_by_poster,
-            ${HOST_REQUIRED('g.title')} AS host_required
+            ${HOST_REQUIRED('g.title')} AS host_required,
+            p.pay_mode, p.gm_requested, p.host_fee_cents, p.payment_opened_at IS NOT NULL AS payment_open,
+            p.confirmed_at IS NOT NULL AS confirmed,
+            ${REGISTERED('p')}::int AS registered, ${PAID_SEATS('p')}::int AS paid_players,
+            (SELECT count(*)::int FROM wanted_post_waitlist w WHERE w.post_id = p.id) AS waitlist,
+            ${SHARE_SEATS('p')}::int AS filled
        FROM wanted_posts p
        LEFT JOIN games g ON g.id = p.game_id
        LEFT JOIN tables tb ON tb.id = p.table_id
@@ -537,6 +666,7 @@ export async function listPostsForStaff(status?: PostStatus): Promise<StaffPost[
       amountCents: b.amount_cents,
       refunded: b.refunded,
       paid: b.payment_state === 'paid',
+      withdrawn: b.payment_state === 'withdrawn',
     });
     seatsByPost.set(b.post_id, list);
   }
@@ -569,7 +699,7 @@ export async function moderatePost(
 ): Promise<PublicPost> {
   const next: PostStatus = decision === 'approve' ? 'open' : 'rejected';
   // A session that has already begun cannot be published, only rejected.
-  const rowCount = await withTransaction(async (client) => {
+  const result = await withTransaction(async (client) => {
     const done = await client.query(
       `UPDATE wanted_posts p SET status = $2
         WHERE p.id = $1 AND p.status = 'pending' AND ($2 = 'rejected' OR NOT ${STARTED})`,
@@ -577,11 +707,16 @@ export async function moderatePost(
     );
     // Its table and Game Master, checked with it: a session that must have a
     // host, or whose poster hosts it, cannot go up without them.
+    let opened: Awaited<ReturnType<typeof openPaymentIfReady>> | null = null;
     if (done.rowCount && decision === 'approve') {
       await assignTable(client, id, tableId, hostId);
+      // Enough players may have registered already (the poster alone, for a minimum of 1).
+      opened = await openPaymentIfReady(client, id);
     }
-    return done.rowCount;
+    return done.rowCount ? { n: done.rowCount, opened } : null;
   });
+  const rowCount = result?.n ?? 0;
+  afterOpened(id, result?.opened);
   if (!rowCount) {
     const { rows } = await query<{ status: PostStatus }>(
       'SELECT status FROM wanted_posts WHERE id = $1',
@@ -618,7 +753,7 @@ export async function deletePost(id: number): Promise<void> {
     ]);
     if (!post[0]) throw new ApiError(404, 'Post not found.');
     const { rows } = await client.query<{ paid: string; paying: string }>(
-      `SELECT COALESCE(sum(seats) FILTER (WHERE payment_state = 'paid' AND refunded_at IS NULL
+      `SELECT COALESCE(sum(seats) FILTER (WHERE payment_state IN ('paid', 'withdrawn') AND refunded_at IS NULL
                 AND (amount_cents > 0 OR (SELECT status FROM wanted_posts WHERE id = $1) <> 'cancelled')), 0)::text AS paid,
               -- A released hold's payment page can still be paid for a while.
               COALESCE(sum(seats) FILTER (WHERE payment_state = 'pending_payment'
@@ -673,7 +808,7 @@ export async function perSeatCentsFor(postId: number): Promise<{
   }>(
     `SELECT p.duration_min, p.preferred_days, p.session_date, p.max_players,
             COALESCE((SELECT sum(s.seats) FROM wanted_post_seats s
-                       WHERE s.post_id = p.id AND s.payment_state <> 'released'), 0) AS taken
+                       WHERE s.post_id = p.id AND s.payment_state NOT IN ('released', 'withdrawn')), 0) AS taken
        FROM wanted_posts p WHERE p.id = $1`,
     [postId],
   );
@@ -700,6 +835,8 @@ export interface SeatHold {
   holdId: number;
   amountCents: number;
   seats: number;
+  /** The part of amountCents that is a share of the Game Master's fee. */
+  gmShareCents?: number;
 }
 
 /**
@@ -753,6 +890,8 @@ export async function holdSeats(
     startTime: string | null;
     durationMin: number;
     perPlayerCents: number;
+    /** The Game Master share the card showed. */
+    shareCents?: number;
   },
 ): Promise<SeatHold> {
   await clearOwnAbandonedHolds(postId, memberId);
@@ -775,9 +914,19 @@ export async function holdSeats(
       start_time: string | null;
       change_no: number;
       host_id: number | null;
+      pay_mode: string;
+      member_id: number;
+      hosted_by_poster: boolean;
+      min_players: number;
+      host_fee_cents: number;
+      payment_open: boolean;
+      confirmed: boolean;
+      registered: number;
     }>(
       `SELECT p.status, p.duration_min, p.preferred_days, p.session_date, p.max_players,
-              p.start_time, p.change_no, p.host_id,
+              p.start_time, p.change_no, p.host_id, p.pay_mode, p.member_id, p.hosted_by_poster,
+              p.min_players, p.host_fee_cents, p.payment_opened_at IS NOT NULL AS payment_open,
+              p.confirmed_at IS NOT NULL AS confirmed, 0 AS registered,
               ${STARTED} AS expired
          FROM wanted_posts p WHERE p.id = $1 FOR UPDATE`,
       [postId],
@@ -791,9 +940,74 @@ export async function holdSeats(
       throw new ApiError(409, 'You are hosting this session, so you do not need a seat.');
     }
 
+    // The payment phase: one seat each, for registered players, once payment is open.
+    let gmShareCents = 0;
+    if (post.pay_mode === 'group') {
+      seats = 1;
+      // Counted after the lock, so the previous holder's changes are seen.
+      const { rows: regCount } = await client.query<{ n: number }>(
+        `SELECT ${REGISTERED('p')}::int AS n FROM wanted_posts p WHERE p.id = $1`,
+        [postId],
+      );
+      post.registered = regCount[0].n;
+      if (!post.payment_open) throw new ApiError(409, 'Payment opens once the minimum players have registered.');
+      const { rows: mine } = await client.query(
+        `SELECT 1 FROM wanted_post_seats
+          WHERE post_id = $1 AND member_id = $2 AND payment_state IN ('paid', 'pending_payment')`,
+        [postId, memberId],
+      );
+      if (mine[0]) throw new ApiError(409, 'You already have a seat on this session.');
+      const { rows: reg } = await client.query(
+        'SELECT 1 FROM wanted_post_interests WHERE post_id = $1 AND member_id = $2',
+        [postId, memberId],
+      );
+      const registered = !!reg[0] || (post.member_id === memberId && !post.hosted_by_poster);
+      if (!post.confirmed) {
+        if (!post.start_time || Date.now() >= payCutoff(toDateString(post.session_date)!, post.start_time)) {
+          throw new ApiError(409, 'The time to pay for this session has passed.');
+        }
+        if (!registered) throw new ApiError(409, 'Register for this session first.');
+      } else if (!registered) {
+        // Confirmed with places left: anyone can join and pay straight away.
+        if (post.registered >= post.max_players) {
+          throw new ApiError(409, 'This session is full. Join the waiting list instead.');
+        }
+        const { rows: u } = await client.query<{ name: string; email: string }>(
+          'SELECT name, email FROM users WHERE id = $1',
+          [memberId],
+        );
+        await client.query(
+          `INSERT INTO wanted_post_interests (post_id, member_id, contact_snapshot)
+           VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
+          [postId, memberId, `${u[0]?.name ?? ''} <${u[0]?.email ?? ''}>`],
+        );
+        await client.query('DELETE FROM wanted_post_waitlist WHERE post_id = $1 AND member_id = $2', [postId, memberId]);
+      }
+      // The first players up to the minimum carry the Game Master's fee between them.
+      const { rows: filled } = await client.query<{ n: number; paid: number }>(
+        `SELECT ${SHARE_SEATS('p')}::int AS n,
+                (SELECT count(*) FROM wanted_post_seats s WHERE s.post_id = p.id
+                    AND s.payment_state = 'paid' AND s.gm_share_cents > 0)::int AS paid
+           FROM wanted_posts p WHERE p.id = $1`,
+        [postId],
+      );
+      if (filled[0].n < post.min_players) {
+        gmShareCents = gmShare(post.host_fee_cents, post.min_players);
+      } else if (post.host_fee_cents > 0 && filled[0].paid < post.min_players) {
+        // The last shares are on payments still in progress. Pricing this seat
+        // without a share now would leave the fee short if one of those is
+        // abandoned, so wait for them to finish (or lapse).
+        throw new ApiError(409, 'Another player is paying for their seat right now. Try again in a few minutes.');
+      }
+      // The price the card showed must still be the price.
+      if (expected?.shareCents !== undefined && expected.shareCents !== gmShareCents) {
+        throw new ApiError(409, 'The price for your seat has just changed. Check it and try again.');
+      }
+    }
+
     const { rows: takenRows } = await client.query<{ taken: string }>(
       `SELECT COALESCE(sum(seats), 0)::text AS taken
-         FROM wanted_post_seats WHERE post_id = $1 AND payment_state <> 'released'`,
+         FROM wanted_post_seats WHERE post_id = $1 AND payment_state NOT IN ('released', 'withdrawn')`,
       [postId],
     );
     const left = post.max_players - Number(takenRows[0].taken);
@@ -818,13 +1032,13 @@ export async function holdSeats(
     ) {
       throw new ApiError(409, 'This session has just changed. Check the new details and try again.');
     }
-    const amountCents = perSeat * seats;
+    const amountCents = perSeat * seats + gmShareCents;
 
     const { rows: held } = await client.query<{ id: number }>(
       `INSERT INTO wanted_post_seats
          (post_id, member_id, seats, amount_cents, payment_state, checkin_token,
-          held_change_no, held_date, held_start, held_duration)
-       VALUES ($1, $2, $3, $4, 'pending_payment', $5, $6, $7, $8, $9)
+          held_change_no, held_date, held_start, held_duration, gm_share_cents)
+       VALUES ($1, $2, $3, $4, 'pending_payment', $5, $6, $7, $8, $9, $10)
        RETURNING id`,
       [
         postId,
@@ -836,10 +1050,11 @@ export async function holdSeats(
         toDateString(post.session_date),
         post.start_time,
         post.duration_min,
+        gmShareCents,
       ],
     );
     await client.query('COMMIT');
-    return { holdId: held[0].id, amountCents, seats };
+    return { holdId: held[0].id, amountCents, seats, gmShareCents };
   } catch (err) {
     await client.query('ROLLBACK');
     throw err;
@@ -896,6 +1111,25 @@ export async function confirmListing(
     void announceLatePayment(holdId);
     return outcome;
   }
+  // The payment phase prices a seat when it is held (the Game Master share goes
+  // to the first players). A payment landing on a hold that had already lapsed
+  // is refunded instead of reinstated: the player may have paid again since
+  // (two seats) and the share may have gone to someone else (collected twice).
+  if (rows[0].was === 'released') {
+    const { rows: mode } = await query<{ pay_mode: string }>(
+      'SELECT pay_mode FROM wanted_posts WHERE id = $1',
+      [rows[0].post_id],
+    );
+    if (mode[0]?.pay_mode === 'group') {
+      await query(
+        `UPDATE wanted_post_seats SET payment_state = 'withdrawn', withdrawn_at = now() WHERE id = $1`,
+        [holdId],
+      );
+      console.error(`[wanted] payment ${paymentRef} landed on lapsed hold ${holdId}: refund in full`);
+      void announceSeatCancelled(holdId, 'late');
+      return outcome;
+    }
+  }
   emailSeatPass('wanted', holdId);
   // It moved while they were paying.
   if (post[0]?.moved) void announceMovedToBuyer(holdId);
@@ -905,6 +1139,8 @@ export async function confirmListing(
         'reinstated it — check the listing is not oversold.',
     );
   }
+  // The minimum have paid: the session is confirmed.
+  await confirmIfReady(rows[0].post_id);
   // The post locked first: staff may be changing its maximum at this moment.
   await withTransaction(async (client) => {
     await client.query('SELECT 1 FROM wanted_posts WHERE id = $1 FOR UPDATE', [rows[0].post_id]);
