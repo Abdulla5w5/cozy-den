@@ -448,6 +448,10 @@ const dict: Record<string, { en: string; ar: string }> = {
   'hs.noTimes': { en: 'No times added yet.', ar: 'ما أضفت أوقات للحين.' },
   'hs.sessions': { en: 'Your booked sessions', ar: 'جلساتك المحجوزة' },
   'hs.noSessions': { en: 'No sessions booked yet.', ar: 'ما في جلسات محجوزة للحين.' },
+  'hs.confirmEmail': {
+    en: 'Confirm your email to see your schedule. Open the link we emailed you, or ask for a new one at the top of this page.',
+    ar: 'أكّد إيميلك عشان تشوف جدولك. افتح الرابط اللي أرسلناه لك، أو اطلب رابط جديد من أعلى الصفحة.',
+  },
   'hs.notHost': {
     en: 'This page is for the café’s game hosts.',
     ar: 'هذي الصفحة لمضيفي الألعاب في المقهى.',
@@ -455,10 +459,30 @@ const dict: Record<string, { en: string; ar: string }> = {
   'staff.hosts': { en: 'Hosts', ar: 'المضيفين' },
   'sh.title': { en: 'Game hosts', ar: 'مضيفي الألعاب' },
   'sh.help': {
-    en: 'Make an existing account a host by its email, or edit one. Tick what they can host. Customers pick the option and a free host is assigned, so they do not see these names. Prices are in the Pricing tab. Hosts see only their own schedule.',
-    ar: 'خلّ حساب موجود مضيف عن طريق إيميله، أو عدّل واحد. حدد شنو يقدر يستضيف. العميل يختار الخيار والنظام يعيّن مضيف متاح، فما يشوف هالأسماء. الأسعار في تبويب الأسعار. المضيف يشوف جدوله بس.',
+    en: 'Add a host with their name, email and the games they can run, or edit one. If they have no account yet, we make one and email them how to sign in. Customers booking a table pick the kind of host, not a person. The name shows on Wanted Board sessions they run. Hosts see only their own schedule.',
+    ar: 'أضف مضيف باسمه وإيميله والألعاب اللي يقدر يستضيفها، أو عدّل واحد. إذا ما عنده حساب، نسوي له حساب ونرسل له إيميل فيه طريقة الدخول. العميل اللي يحجز طاولة يختار نوع المضيف مو الشخص. الاسم يظهر في جلسات لوحة الطلبات اللي يستضيفها. المضيف يشوف جدوله بس.',
   },
-  'sh.email': { en: 'Account email', ar: 'إيميل الحساب' },
+  'sh.invited': {
+    en: 'Host added. We are emailing {email} how to sign in.',
+    ar: 'انضاف المضيف. نرسل الحين إيميل إلى \u2066{email}\u2069 فيه طريقة الدخول.',
+  },
+  'sh.dndFee': { en: 'Dungeon Master fee per session (KD)', ar: 'رسوم الدنجن ماستر للجلسة (د.ك)' },
+  'sh.dndFeeHelp': {
+    en: 'For the whole group, on top of the seats. Customers cannot book D&D online yet, so nothing is charged for now.',
+    ar: 'للمجموعة كلها، فوق سعر المقاعد. حجز دي آند دي أونلاين مو متوفر للحين، فما ينحسب شي حالياً.',
+  },
+  'sh.dndFeeBad': {
+    en: 'Write the Dungeon Master fee as a number in KD, up to 1000, for example 10 or 10.500.',
+    ar: 'اكتب رسوم الدنجن ماستر رقم بالدينار، لحد 1000، مثلاً 10 أو 10.500.',
+  },
+  'sh.dndFeeIs': { en: 'D&D fee per session: {fee}', ar: 'رسوم جلسة دي آند دي: {fee}' },
+  'sh.dndNoFee': { en: 'D&D fee not set yet (an admin sets it)', ar: 'رسوم دي آند دي ما تحددت للحين (يحددها المشرف)' },
+  'sh.unconfirmed': { en: 'Email not confirmed yet', ar: 'ما أكّد إيميله للحين' },
+  'sh.already': {
+    en: 'This person is already a host. Use Edit on their card below to change them.',
+    ar: 'هذا الشخص مضيف من قبل. اضغط تعديل في بطاقته تحت عشان تغيّر بياناته.',
+  },
+  'sh.email': { en: 'Email', ar: 'الإيميل' },
   'sh.name': { en: 'Name', ar: 'الاسم' },
   'sh.bio': { en: 'Short bio', ar: 'نبذة قصيرة' },
   'sh.photo': { en: 'Photo link (optional)', ar: 'رابط الصورة (اختياري)' },

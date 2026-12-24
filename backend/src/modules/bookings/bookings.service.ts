@@ -620,7 +620,9 @@ function announceConfirmed(view: BookingView) {
 }
 
 // Fire-and-forget: tells the host a group has booked them. The group's phone
-// is included so the host can reach them; the booking code is not.
+// is included so the host can reach them; the booking code is not. Until the
+// host has confirmed their email it could be a mistyped address, so the group's
+// name and phone stay out.
 function alertHost(view: BookingView) {
   hostEmailForBooking(view.id)
     .then((host) => {
@@ -638,8 +640,8 @@ function alertHost(view: BookingView) {
           `Date:  ${view.date}`,
           `Start: ${view.timeSlot}, for ${view.durationMin / 60} hours`,
           `Table: ${view.tableLabel}`,
-          `Group: ${view.guestName}, ${view.partySize} ${view.partySize === 1 ? 'player' : 'players'}`,
-          ...(view.guestPhone ? [`Phone: ${view.guestPhone}`] : []),
+          `Group: ${host.emailConfirmed ? `${view.guestName}, ` : ''}${view.partySize} ${view.partySize === 1 ? 'player' : 'players'}`,
+          ...(host.emailConfirmed && view.guestPhone ? [`Phone: ${view.guestPhone}`] : []),
           '',
           'Your schedule is on the site under "My host schedule".',
         ].join('\n'),

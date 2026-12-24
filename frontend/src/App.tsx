@@ -129,7 +129,7 @@ export function App() {
     <div className="app">
       <PromoModal />
       {!user?.isStaff && <NewcomerBanner loggedIn={loggedIn} authKey={authTick} />}
-      {loggedIn && user && !user.emailVerified && !user.isStaff && (
+      {loggedIn && user && !user.emailVerified && (!user.isStaff || user.isHost) && (
         <VerifyBanner email={user.email} />
       )}
       <header className="topbar">

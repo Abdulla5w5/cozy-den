@@ -10090,3 +10090,10 @@ button:where(.link:not(.danger), .tabs .active):hover:not(:disabled) {
   background: #161920;
   color: var(--ink);
 }
+
+/* Staff > Hosts: the answer to a save or delete, beside where it was tapped. */
+.host-note {
+  margin: 0.8rem 0 0;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}

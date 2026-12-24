@@ -71,7 +71,7 @@ export function HostSchedule() {
       month: 'short',
     });
   const [data, setData] = useState<Schedule | null>(null);
-  const [denied, setDenied] = useState(false);
+  const [denied, setDenied] = useState<'notHost' | 'confirmEmail' | 'failed' | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [date, setDate] = useState(todayKuwait());
   const [start, setStart] = useState('18:00');
@@ -81,7 +81,16 @@ export function HostSchedule() {
     api
       .get<Schedule>('/hosts/me')
       .then(setData)
-      .catch(() => setDenied(true));
+      .catch((e) =>
+        setDenied(
+          e instanceof ApiError &&
+            (e.details as { reason?: string } | undefined)?.reason === 'unconfirmed_email'
+            ? 'confirmEmail'
+            : e instanceof ApiError && (e.status === 401 || e.status === 403)
+              ? 'notHost'
+              : 'failed',
+        ),
+      );
   }, []);
 
   // Ends from an hour after the start up to closing.
@@ -117,7 +126,7 @@ export function HostSchedule() {
   if (denied) {
     return (
       <div className="card">
-        <p className="muted">{t('hs.notHost')}</p>
+        <p className="muted">{t(denied === 'confirmEmail' ? 'hs.confirmEmail' : denied === 'failed' ? 'pr.failed' : 'hs.notHost')}</p>
       </div>
     );
   }

@@ -1,3 +1,4 @@
+import { UNCLAIMED_ACCOUNT } from '../hosts/hosts.service';
 import { query } from '../../db/pool';
 
 export interface CustomerRow {
@@ -51,9 +52,10 @@ export async function getCustomers(sort: CustomerSort = 'recent', limit = 200): 
      ),
      counted AS (
        SELECT ${revenueOf('b.')} AS total_cents, b.booking_date, b.created_at, b.guest_name, b.guest_email, b.guest_phone,
-              COALESCE(b.user_id, by_email.id, by_phone.id) AS user_id
+              COALESCE(b.user_id, u.id, by_phone.id) AS user_id
          FROM bookings b
-         LEFT JOIN users by_email ON by_email.email = lower(b.guest_email)
+         -- A host's unused account does not take over a guest's bookings.
+         LEFT JOIN users u ON u.email = lower(b.guest_email) AND NOT ${UNCLAIMED_ACCOUNT}
          LEFT JOIN phone_owner by_phone ON by_phone.phone = b.guest_phone
         WHERE b.status NOT IN ('cancelled', 'pending_payment') AND b.source <> 'event'
      ),
@@ -70,6 +72,8 @@ export async function getCustomers(sort: CustomerSort = 'recent', limit = 200): 
          FROM users u
          LEFT JOIN counted c ON c.user_id = u.id
         WHERE NOT u.is_staff
+          -- Made for a host who has not signed in: not a customer.
+          AND NOT ${UNCLAIMED_ACCOUNT}
         GROUP BY u.id
      ),
      guests AS (

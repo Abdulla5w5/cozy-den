@@ -1,6 +1,8 @@
 import type { PoolClient } from 'pg';
 import { query, withTransaction } from '../../db/pool';
+import { env } from '../../config/env';
 import { ApiError } from '../../middleware/error';
+import { mailer } from '../../notifications/mailer';
 import { CLOSE_MIN, isLateStart, isValidStart, slotStartsAt, toMinutes } from '../../utils/slots';
 
 /**
@@ -505,12 +507,24 @@ export interface AdminHost extends HostProfile {
   /** Library games this host can run. */
   gameIds: number[];
   email: string;
+  /** False until they have shown the inbox is theirs (a mistyped email never does). */
+  emailConfirmed: boolean;
   isActive: boolean;
+  /** Their D&D fee per session, whole group. Null until an admin sets it. */
+  dndSessionCents: number | null;
 }
 
 export async function listHostsForAdmin(): Promise<AdminHost[]> {
-  const { rows } = await query<HostRow & { email: string; is_active: boolean; game_ids: number[] }>(
-    `SELECT ${PROFILE_COLUMNS}, u.email, h.is_active,
+  const { rows } = await query<
+    HostRow & {
+      email: string;
+      email_verified: boolean;
+      is_active: boolean;
+      dnd_session_cents: number | null;
+      game_ids: number[];
+    }
+  >(
+    `SELECT ${PROFILE_COLUMNS}, u.email, u.email_verified, h.is_active, h.dnd_session_cents,
             ARRAY(SELECT hg.game_id FROM host_games hg WHERE hg.host_id = h.user_id
                    ORDER BY hg.game_id) AS game_ids
        FROM hosts h JOIN users u ON u.id = h.user_id
@@ -519,7 +533,9 @@ export async function listHostsForAdmin(): Promise<AdminHost[]> {
   return rows.map((r) => ({
     ...toProfile(r),
     email: r.email,
+    emailConfirmed: r.email_verified,
     isActive: r.is_active,
+    dndSessionCents: r.dnd_session_cents,
     gameIds: r.game_ids,
   }));
 }
@@ -534,21 +550,57 @@ export interface HostInput {
   offersClocktower: boolean;
   offersDnd: boolean;
   isActive: boolean;
+  /** Left out keeps the fee as it is; null clears it. Admins only (the route checks). */
+  dndSessionCents?: number | null;
   /** Left out keeps the games as they are. */
   gameIds?: number[];
 }
 
-/** Make an existing account a host (or update one), found by email. */
-export async function saveHostByEmail(email: string, h: HostInput): Promise<number> {
-  const { rows } = await query<{ id: number }>('SELECT id FROM users WHERE lower(email) = lower($1)', [
-    email.trim(),
-  ]);
-  if (!rows[0]) {
-    throw new ApiError(404, 'No account with that email. They must register first.');
-  }
-  const userId = rows[0].id;
-  await withTransaction(async (client) => {
-    await client.query(
+/**
+ * An account made for a host that nobody has signed in to yet: no password, not
+ * verified. It cannot be signed in to with a password, and registering with its
+ * email is refused; only someone who controls the inbox can claim it (a reset
+ * link, or Google), and claiming it verifies the email.
+ */
+export const UNCLAIMED_ACCOUNT =
+  "(u.password_hash IS NULL AND u.provider = 'local' AND NOT u.email_verified)";
+
+/**
+ * Make an account a host (or update one), found by email. With no account yet,
+ * one is made for them and they are emailed how to sign in (`invited`).
+ * `create` refuses someone who is already a host rather than overwriting them;
+ * without it, only an existing host is changed (one just deleted stays deleted).
+ */
+export async function saveHostByEmail(
+  email: string,
+  h: HostInput,
+  create: boolean,
+): Promise<{ id: number; invited: boolean }> {
+  const address = email.trim().toLowerCase();
+  const saved = await withTransaction(async (client) => {
+    const { rows: made } = await client.query<{ id: number }>(
+      `INSERT INTO users (email, name, provider)
+       SELECT $1, $2, 'local'
+        WHERE NOT EXISTS (SELECT 1 FROM users WHERE lower(email) = $1)
+       ON CONFLICT (email) DO NOTHING
+       RETURNING id`,
+      [address, h.displayName],
+    );
+    const { rows } = made[0]
+      ? { rows: made }
+      : await client.query<{ id: number }>(
+          'SELECT id FROM users WHERE lower(email) = $1 FOR UPDATE',
+          [address],
+        );
+    // Removed by someone else this very moment.
+    if (!rows[0]) throw new ApiError(409, 'That host was just removed. Please try again.');
+    const userId = rows[0].id;
+    if (!create) {
+      // Rolls back the account made above, if any.
+      const { rows: host } = await client.query('SELECT 1 FROM hosts WHERE user_id = $1', [userId]);
+      if (!host[0]) throw new ApiError(404, 'That host was removed. Add them again if you still need them.');
+    }
+    const { rowCount } = await client.query(
       `INSERT INTO hosts (user_id, display_name, bio, photo_url, hourly_cents,
                           offers_board_games, offers_dnd, is_active, offers_clocktower)
        VALUES ($1, $2, $3, $4, COALESCE($5::int, 500), $6, $7, $8, $9)
@@ -559,7 +611,8 @@ export async function saveHostByEmail(email: string, h: HostInput): Promise<numb
              offers_board_games = EXCLUDED.offers_board_games,
              offers_clocktower = EXCLUDED.offers_clocktower,
              offers_dnd = EXCLUDED.offers_dnd, is_active = EXCLUDED.is_active,
-             updated_at = now()`,
+             updated_at = now()
+         WHERE NOT $10::boolean`,
       [
         userId,
         h.displayName,
@@ -570,8 +623,16 @@ export async function saveHostByEmail(email: string, h: HostInput): Promise<numb
         h.offersDnd,
         h.isActive,
         h.offersClocktower,
+        create,
       ],
     );
+    if (!rowCount) throw new ApiError(409, 'This person is already a host. Edit them instead.');
+    if (h.dndSessionCents !== undefined) {
+      await client.query('UPDATE hosts SET dnd_session_cents = $2 WHERE user_id = $1', [
+        userId,
+        h.dndSessionCents,
+      ]);
+    }
     if (h.gameIds) {
       await client.query('DELETE FROM host_games WHERE host_id = $1', [userId]);
       // Joined to games: one deleted since the page loaded is just left out.
@@ -581,22 +642,49 @@ export async function saveHostByEmail(email: string, h: HostInput): Promise<numb
         [userId, h.gameIds],
       );
     }
+    return { id: userId, invited: made.length > 0 };
   });
-  return userId;
+  if (saved.invited) sendHostInvite(address, h.displayName);
+  return saved;
+}
+
+/** Tells a new host how to get into the account made for them. */
+function sendHostInvite(email: string, name: string): void {
+  const text = [
+    `Hi ${name},`,
+    ``,
+    `The Cozy Den team added you as a game host.`,
+    ``,
+    `To see your sessions and set the times you are free, choose a password here,`,
+    `using this email address:`,
+    ``,
+    `${env.publicUrl}/forgot-password`,
+    ``,
+    `If this address is a Google account, you can use "Continue with Google" instead.`,
+    `Then open "${env.publicUrl}/host".`,
+    ``,
+    `If you were not expecting this, you can ignore this email.`,
+  ].join('\n');
+  // Never holds up the save: the host exists whether or not the email arrives.
+  mailer
+    .send({ to: email, subject: 'You are a game host at Cozy Den', text })
+    .catch((e) => console.error('[hosts] failed to send the host invite', e));
 }
 
 /** The host's account email for a booking, for the "you have been booked"
  *  message; null when the booking has no host. */
 export async function hostEmailForBooking(
   bookingId: number,
-): Promise<{ email: string; name: string } | null> {
-  const { rows } = await query<{ email: string; display_name: string }>(
-    `SELECT u.email, h.display_name
+): Promise<{ email: string; name: string; emailConfirmed: boolean } | null> {
+  const { rows } = await query<{ email: string; display_name: string; email_verified: boolean }>(
+    `SELECT u.email, u.email_verified, h.display_name
        FROM bookings b JOIN hosts h ON h.user_id = b.host_id JOIN users u ON u.id = h.user_id
       WHERE b.id = $1`,
     [bookingId],
   );
-  return rows[0] ? { email: rows[0].email, name: rows[0].display_name } : null;
+  return rows[0]
+    ? { email: rows[0].email, name: rows[0].display_name, emailConfirmed: rows[0].email_verified }
+    : null;
 }
 
 /**
@@ -646,27 +734,44 @@ export interface UpcomingSession {
 export async function removeHost(
   userId: number,
 ): Promise<{ outcome: 'deleted' | 'deactivated'; upcoming: UpcomingSession[] }> {
-  const { rows } = await query<{ booked: boolean }>(
-    `SELECT EXISTS (SELECT 1 FROM bookings WHERE host_id = $1) AS booked
-       FROM hosts WHERE user_id = $1`,
-    [userId],
-  );
-  if (!rows[0]) throw new ApiError(404, 'No such host.');
-  if (rows[0].booked) {
-    await query(
-      'UPDATE hosts SET is_active = FALSE, updated_at = now() WHERE user_id = $1',
+  const outcome = await withTransaction(async (client): Promise<'deleted' | 'deactivated'> => {
+    // The account first, as a save does: the two cannot interleave.
+    await client.query('SELECT 1 FROM users WHERE id = $1 FOR UPDATE', [userId]);
+    // Then the host, so no booking can take them while we look.
+    const { rows: host } = await client.query('SELECT 1 FROM hosts WHERE user_id = $1 FOR UPDATE', [userId]);
+    if (!host[0]) throw new ApiError(404, 'No such host.');
+    const { rows } = await client.query<{ booked: boolean }>(
+      'SELECT EXISTS (SELECT 1 FROM bookings WHERE host_id = $1) AS booked',
       [userId],
     );
-    // Their future free times go too, so nothing new can be booked.
-    await query(
-      'DELETE FROM host_availability WHERE host_id = $1 AND avail_date >= current_date',
+    if (rows[0].booked) {
+      await client.query(
+        'UPDATE hosts SET is_active = FALSE, updated_at = now() WHERE user_id = $1',
+        [userId],
+      );
+      // Their future free times go too, so nothing new can be booked.
+      await client.query(
+        'DELETE FROM host_availability WHERE host_id = $1 AND avail_date >= current_date',
+        [userId],
+      );
+      return 'deactivated';
+    }
+    await client.query('DELETE FROM hosts WHERE user_id = $1', [userId]);
+    // An account made only for them and never used goes too (a mistyped email).
+    await client.query(
+      `DELETE FROM users u WHERE u.id = $1 AND NOT u.is_staff AND ${UNCLAIMED_ACCOUNT}`,
       [userId],
     );
-    // Paid groups still expect this host: the admin has to know, right now.
-    return { outcome: 'deactivated', upcoming: await upcomingSessions(userId) };
-  }
-  await query('DELETE FROM hosts WHERE user_id = $1', [userId]);
-  return { outcome: 'deleted', upcoming: [] };
+    return 'deleted';
+  }).catch((err) => {
+    // Crossed with someone approving this host's Wanted Board session.
+    if ((err as { code?: string }).code === '40P01') {
+      throw new ApiError(409, 'Someone else was changing this host. Please try again.');
+    }
+    throw err;
+  });
+  // Paid groups still expect this host: staff have to know, right now.
+  return { outcome, upcoming: outcome === 'deactivated' ? await upcomingSessions(userId) : [] };
 }
 
 /** A host's upcoming free times for the dashboard, each marked if a group

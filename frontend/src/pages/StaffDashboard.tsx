@@ -129,11 +129,9 @@ export function StaffDashboard() {
         <button className={tab === 'support' ? 'active' : ''} onClick={() => setTab('support')}>
           {t('staff.support')}
         </button>
-        {isAdmin && (
-          <button className={tab === 'hosts' ? 'active' : ''} onClick={() => setTab('hosts')}>
-            {t('staff.hosts')}
-          </button>
-        )}
+        <button className={tab === 'hosts' ? 'active' : ''} onClick={() => setTab('hosts')}>
+          {t('staff.hosts')}
+        </button>
         {isAdmin && (
           <button className={tab === 'team' ? 'active' : ''} onClick={() => setTab('team')}>
             {t('staff.team')}
@@ -160,7 +158,7 @@ export function StaffDashboard() {
       ) : tab === 'wanted' ? (
         <StaffWanted />
       ) : tab === 'hosts' ? (
-        <StaffHosts />
+        <StaffHosts isAdmin={isAdmin} />
       ) : tab === 'team' ? (
         <TeamTab meEmail={staffEmail} />
       ) : (

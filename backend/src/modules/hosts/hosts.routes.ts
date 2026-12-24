@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { validate } from '../../middleware/validate';
 import { requireAuth } from '../../middleware/auth';
 import { ApiError } from '../../middleware/error';
+import { getAccountFlags } from '../auth/auth.service';
 import { isoDate } from '../../utils/dates';
 import { hashRetryToken, retryTokenSchema } from '../../utils/retryToken';
 import { isValidStart, MAX_SESSION_MIN, SESSION_MIN } from '../../utils/slots';
@@ -18,12 +19,23 @@ import {
 
 export const hostsRouter = Router();
 
+/**
+ * A host sees customers' names and phones, so their email must be confirmed:
+ * anyone can register an address that is not theirs.
+ */
+async function requireConfirmedEmail(userId: number): Promise<void> {
+  if (!(await getAccountFlags(userId)).emailVerified) {
+    throw new ApiError(403, 'Confirm your email address first.', { reason: 'unconfirmed_email' });
+  }
+}
+
 /** Signed in AND an active host. Hosts see only their own schedule. */
 async function requireHost(req: Request, _res: Response, next: NextFunction) {
   try {
     if (!req.user || !(await isActiveHost(req.user.sub))) {
       return next(new ApiError(403, 'Hosts only.'));
     }
+    await requireConfirmedEmail(req.user.sub);
     next();
   } catch (err) {
     next(err);
@@ -46,6 +58,7 @@ async function requireHostAccount(req: Request, _res: Response, next: NextFuncti
     if (!req.user || !(await isHostAccount(req.user.sub))) {
       return next(new ApiError(403, 'Hosts only.'));
     }
+    await requireConfirmedEmail(req.user.sub);
     next();
   } catch (err) {
     next(err);

@@ -65,6 +65,7 @@ import {
   listFreeHostsForStaff,
   hostEarnings,
 } from '../hosts/hosts.service';
+import { getAccountFlags } from '../auth/auth.service';
 import { linkish } from '../../utils/catalogue';
 import {
   bookingChangeOptions,
@@ -929,13 +930,13 @@ staffRouter.delete(
   },
 );
 
-// ---------- Game hosts (admin) ----------
+// ---------- Game hosts ----------
 //
-// Hosts are made from existing accounts, by email. Their hourly price is what
-// customers pay for them, so only admins set it — never the host.
+// Any staff member adds and edits hosts, by email. What customers pay for a
+// host (Pricing) and what each host earned are for admins only.
 
 // GET /api/staff/hosts — every host, active first.
-staffRouter.get('/hosts', requireAdmin, async (_req, res, next) => {
+staffRouter.get('/hosts', requireStaff, async (_req, res, next) => {
   try {
     res.json({ hosts: await listHostsForAdmin() });
   } catch (err) {
@@ -952,6 +953,10 @@ const hostBody = z.object({
   offersClocktower: z.boolean(),
   offersDnd: z.boolean(),
   isActive: z.boolean().default(true),
+  // True when adding: refuse someone who is already a host.
+  create: z.boolean().default(false),
+  // The Dungeon Master fee per session: only an admin may send it.
+  dndSessionCents: z.number().int().min(0).max(100000).nullable().optional(),
   // Library games they can run; left out keeps them as they are.
   gameIds: z.array(z.number().int().positive().max(2147483647)).max(500).optional(),
 });
@@ -984,11 +989,15 @@ staffRouter.get('/hosts/earnings', requireAdmin, validate(earningsQuery, 'query'
   }
 });
 
-// PUT /api/staff/hosts — make an account a host, or update one.
-staffRouter.put('/hosts', requireAdmin, validate(hostBody), async (req, res, next) => {
+// PUT /api/staff/hosts — add a host by email (an account is made if there is
+// none), or update one.
+staffRouter.put('/hosts', requireStaff, validate(hostBody), async (req, res, next) => {
   try {
     const b = req.body;
-    const id = await saveHostByEmail(b.email, {
+    if (b.dndSessionCents !== undefined && !(await getAccountFlags(req.user!.sub)).isAdmin) {
+      throw new ApiError(403, 'Only an admin can set the Dungeon Master fee.');
+    }
+    const { id, invited } = await saveHostByEmail(b.email, {
       displayName: b.displayName,
       bio: b.bio,
       photoUrl: b.photoUrl || null,
@@ -996,11 +1005,13 @@ staffRouter.put('/hosts', requireAdmin, validate(hostBody), async (req, res, nex
       offersClocktower: b.offersClocktower,
       offersDnd: b.offersDnd,
       isActive: b.isActive,
+      dndSessionCents: b.dndSessionCents,
       gameIds: b.gameIds,
-    });
+    }, b.create);
     // Unticking Active is the other way to take a host off: same warning.
     res.json({
       hosts: await listHostsForAdmin(),
+      invited,
       upcoming: b.isActive ? [] : await upcomingSessions(id),
     });
   } catch (err) {
@@ -1010,7 +1021,7 @@ staffRouter.put('/hosts', requireAdmin, validate(hostBody), async (req, res, nex
 
 // DELETE /api/staff/hosts/:id — remove a host (switched off instead when they
 // have bookings, which must keep their name).
-staffRouter.delete('/hosts/:id', requireAdmin, validate(idParam, 'params'), async (req, res, next) => {
+staffRouter.delete('/hosts/:id', requireStaff, validate(idParam, 'params'), async (req, res, next) => {
   try {
     const result = await removeHost(Number(req.params.id));
     res.json({ ...result, hosts: await listHostsForAdmin() });
@@ -1022,7 +1033,7 @@ staffRouter.delete('/hosts/:id', requireAdmin, validate(idParam, 'params'), asyn
 // GET /api/staff/hosts/:id/availability — a host's upcoming free times.
 staffRouter.get(
   '/hosts/:id/availability',
-  requireAdmin,
+  requireStaff,
   validate(idParam, 'params'),
   async (req, res, next) => {
     try {
@@ -1047,7 +1058,7 @@ const hostWindowBody = z.object({
 // POST /api/staff/hosts/:id/availability — add a free time for a host.
 staffRouter.post(
   '/hosts/:id/availability',
-  requireAdmin,
+  requireStaff,
   validate(idParam, 'params'),
   validate(hostWindowBody),
   async (req, res, next) => {
@@ -1070,7 +1081,7 @@ const hostWindowParams = z.object({
 // session already booked inside it stays booked.
 staffRouter.delete(
   '/hosts/:id/availability/:windowId',
-  requireAdmin,
+  requireStaff,
   validate(hostWindowParams, 'params'),
   async (req, res, next) => {
     try {

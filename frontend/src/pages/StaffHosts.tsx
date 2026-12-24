@@ -1,12 +1,13 @@
-import { FormEvent, useEffect, useState } from 'react';
+import { FormEvent, useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../api/client';
 import { useI18n } from '../i18n';
 import { clock12 } from '../clock12';
+import { kd, kdToCents } from '../types';
 import { LoadFailed } from './WantedBoard';
 
 /**
- * Admin: the café's game hosts (migration 049). A host is an existing account,
- * found by email, with a name, bio and photo, and ticks for what they offer:
+ * Staff: the café's game hosts (migration 049). A host is an account, found by
+ * email (made for them if they have none, and they are emailed), with a name, bio and photo, and ticks for what they offer:
  * normal hosting, Blood on the Clocktower, D&D. Customers pick an option rather
  * than a person and a free host is assigned, so the price lives on the option,
  * in the Pricing tab.
@@ -22,9 +23,16 @@ interface Host {
   offersClocktower: boolean;
   offersDnd: boolean;
   isActive: boolean;
+  /** They have signed in or confirmed their email. */
+  emailConfirmed: boolean;
+  /** D&D fee per session, whole group; null until an admin sets it. */
+  dndSessionCents: number | null;
   /** Library games this host can run. */
   gameIds: number[];
 }
+
+/** KD, to the nearest 10 fils: 10, 10.5, 10.500. */
+const FEE = /^\d{1,4}(\.\d{0,2}0?)?$/;
 
 const EMPTY = {
   email: '',
@@ -34,6 +42,8 @@ const EMPTY = {
   offersBoardGames: true,
   offersClocktower: false,
   offersDnd: false,
+  /** As typed, in KD. Only admins see the box. */
+  dndFee: '',
   isActive: true,
   gameIds: [] as number[],
 };
@@ -270,14 +280,27 @@ function HostEarnings() {
   );
 }
 
-export function StaffHosts() {
-  const { t } = useI18n();
+function HostNote({ ok, text }: { ok: boolean; text: string }) {
+  return (
+    <p className={ok ? 'host-note' : 'alert error'} role={ok ? 'status' : 'alert'}>
+      {text}
+    </p>
+  );
+}
+
+export function StaffHosts({ isAdmin }: { isAdmin: boolean }) {
+  const { t, money } = useI18n();
   const [hosts, setHosts] = useState<Host[] | null>(null);
   const [form, setForm] = useState(EMPTY);
   const [games, setGames] = useState<{ id: number; title: string; is_active: boolean }[] | null>(null);
   const [gamesFailed, setGamesFailed] = useState(false);
   const [gameFilter, setGameFilter] = useState('');
-  const [note, setNote] = useState<string | null>(null);
+  // Shown where the tap was: beside the form's button, or above the cards.
+  const [note, setNote] = useState<{ at: 'form' | 'list'; ok: boolean; text: string } | null>(null);
+  const [saving, setSaving] = useState(false);
+  // The state only disables the button on the next paint; a fast double tap beats it.
+  const savingNow = useRef(false);
+  const [hostsFailed, setHostsFailed] = useState(false);
   // Set while changing an existing coach: their email is then fixed, so an
   // edit can never turn into a second coach.
   const [editing, setEditing] = useState<string | null>(null);
@@ -286,12 +309,19 @@ export function StaffHosts() {
   const [upcoming, setUpcoming] = useState<{ name: string; sessions: Upcoming[] } | null>(null);
 
   useEffect(() => {
-    api
-      .get<{ hosts: Host[] }>('/staff/hosts')
-      .then((r) => setHosts(r.hosts))
-      .catch(() => setHosts([]));
+    loadHosts();
     loadGames();
   }, []);
+
+  function loadHosts() {
+    api
+      .get<{ hosts: Host[] }>('/staff/hosts')
+      .then((r) => {
+        setHosts(r.hosts);
+        setHostsFailed(false);
+      })
+      .catch(() => setHostsFailed(true));
+  }
 
   function loadGames() {
     // Retired games too: a host's list keeps them, and they may come back.
@@ -313,6 +343,7 @@ export function StaffHosts() {
       offersBoardGames: h.offersBoardGames,
       offersClocktower: h.offersClocktower,
       offersDnd: h.offersDnd,
+      dndFee: h.dndSessionCents === null ? '' : kd(h.dndSessionCents),
       isActive: h.isActive,
       gameIds: h.gameIds,
     });
@@ -323,6 +354,7 @@ export function StaffHosts() {
   }
 
   function cancelEdit() {
+    setNote(null);
     setForm(EMPTY);
     setGameFilter('');
     setEditing(null);
@@ -342,24 +374,46 @@ export function StaffHosts() {
       setHosts(r.hosts);
       if (timesFor?.id === h.id) setTimesFor(null);
       if (editing === h.email) cancelEdit();
-      setNote(r.outcome === 'deleted' ? t('sh.deleted') : t('sh.deactivated', { name: h.name }));
+      setNote({
+        at: 'list',
+        ok: true,
+        text: r.outcome === 'deleted' ? t('sh.deleted') : t('sh.deactivated', { name: h.name }),
+      });
     } catch (err) {
-      setNote(err instanceof ApiError ? err.message : t('pr.failed'));
+      setNote({ at: 'list', ok: false, text: err instanceof ApiError ? err.message : t('pr.failed') });
     }
   }
 
   async function save(e: FormEvent) {
     e.preventDefault();
+    if (savingNow.current) return;
+    // Arabic keyboards type ١٠٫٥.
+    const fee = form.dndFee
+      .trim()
+      .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+      .replace('٫', '.');
+    // Refused rather than guessed: a price must never be saved as something else.
+    // With D&D unticked the box is hidden, and a fee already saved is kept.
+    const sendFee = isAdmin && form.offersDnd;
+    if (sendFee && fee && !(FEE.test(fee) && Number(fee) <= 1000)) {
+      setNote({ at: 'form', ok: false, text: t('sh.dndFeeBad') });
+      return;
+    }
+    savingNow.current = true;
     setNote(null);
+    setSaving(true);
     try {
-      const r = await api.put<{ hosts: Host[]; upcoming: Upcoming[] }>('/staff/hosts', {
+      const r = await api.put<{ hosts: Host[]; invited: boolean; upcoming: Upcoming[] }>('/staff/hosts', {
         email: form.email.trim(),
+        // Adding never overwrites someone who is already a host.
+        create: editing === null,
         displayName: form.displayName.trim(),
         bio: form.bio.trim(),
         photoUrl: form.photoUrl.trim() || null,
         offersBoardGames: form.offersBoardGames,
         offersClocktower: form.offersClocktower,
         offersDnd: form.offersDnd,
+        ...(sendFee ? { dndSessionCents: fee ? kdToCents(fee) : null } : {}),
         isActive: form.isActive,
         // Not sent if the games never loaded, so a save cannot wipe them.
         ...(games ? { gameIds: form.gameIds } : {}),
@@ -369,9 +423,21 @@ export function StaffHosts() {
       setForm(EMPTY);
       setGameFilter('');
       setEditing(null);
-      setNote(t('pr.saved'));
+      setNote({
+        at: 'form',
+        ok: true,
+        text: r.invited ? t('sh.invited', { email: form.email.trim() }) : t('pr.saved'),
+      });
     } catch (err) {
-      setNote(err instanceof Error ? err.message : t('pr.failed'));
+      const already = err instanceof ApiError && err.status === 409 && editing === null;
+      setNote({
+        at: 'form',
+        ok: false,
+        text: already ? t('sh.already') : err instanceof ApiError ? err.message : t('pr.failed'),
+      });
+    } finally {
+      savingNow.current = false;
+      setSaving(false);
     }
   }
 
@@ -380,7 +446,6 @@ export function StaffHosts() {
 
   return (
     <div>
-      {note && <p className="muted">{note}</p>}
       {upcoming && (
         <div className="pay-return bad" role="alert">
           <p>
@@ -514,18 +579,43 @@ export function StaffHosts() {
             />
             <span>{t('sh.active')}</span>
           </label>
-          <button className="primary">{editing ? t('pr.save') : t('sh.addHost')}</button>
+        </div>
+        {isAdmin && form.offersDnd && (
+          <>
+          <label className="field">
+            {t('sh.dndFee')}
+            <input
+              value={form.dndFee}
+              onChange={(e) => set('dndFee', e.target.value)}
+              inputMode="decimal"
+              dir="ltr"
+              aria-describedby="dnd-fee-help"
+            />
+          </label>
+          <p className="muted" id="dnd-fee-help">
+            {t('sh.dndFeeHelp')}
+          </p>
+          </>
+        )}
+        <div className="row">
+          <button className="primary" disabled={saving}>
+            {editing ? t('pr.save') : t('sh.addHost')}
+          </button>
           {editing && (
             <button type="button" onClick={cancelEdit}>
               {t('sh.cancel')}
             </button>
           )}
         </div>
+        {note?.at === 'form' && <HostNote {...note} />}
       </form>
 
       {timesFor && <HostTimes host={timesFor} onClose={() => setTimesFor(null)} />}
 
-      {hosts === null ? (
+      {note?.at === 'list' && <HostNote {...note} />}
+      {hosts === null && hostsFailed ? (
+        <LoadFailed onRetry={loadHosts} />
+      ) : hosts === null ? (
         <p>{t('loading')}</p>
       ) : hosts.length === 0 ? (
         <p className="muted">{t('sh.none')}</p>
@@ -535,6 +625,7 @@ export function StaffHosts() {
             <div className="feature-card" key={h.id}>
               <div className="mcard-top">
                 <span className="tag">{h.isActive ? t('pr.codeOn') : t('pr.codeOff')}</span>
+                {!h.emailConfirmed && <span className="tag">{t('sh.unconfirmed')}</span>}
               </div>
               <h3>{h.name}</h3>
               <p className="muted" dir="ltr">
@@ -549,6 +640,13 @@ export function StaffHosts() {
                   .filter(Boolean)
                   .join(' + ') || '—'}
               </p>
+              {h.offersDnd && (
+                <p className="muted">
+                  {h.dndSessionCents === null
+                    ? t('sh.dndNoFee')
+                    : t('sh.dndFeeIs', { fee: money(h.dndSessionCents) })}
+                </p>
+              )}
               {games && h.gameIds.length > 0 && (
                 <p className="muted">
                   {t('sh.canRun')}{' '}
@@ -574,7 +672,7 @@ export function StaffHosts() {
         </div>
       )}
 
-      <HostEarnings />
+      {isAdmin && <HostEarnings />}
     </div>
   );
 }
