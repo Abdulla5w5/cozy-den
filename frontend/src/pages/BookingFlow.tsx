@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, ApiError } from '../api/client';
 import { STAFF_WHATSAPP, STAFF_WHATSAPP_URL } from '../community';
 import { useI18n } from '../i18n';
@@ -8,7 +8,7 @@ import { CafeFloorPlan, tablePhoto } from '../components/CafeFloorPlan';
 import { isKuwaitPhone } from '../phone';
 import { checkoutToken } from '../checkoutToken';
 import { HostChoice, HostKind, HostPicker, hostFee } from '../components/HostPicker';
-import { TermsBody, termsTitle } from './TermsPage';
+import { TermsDialog } from '../components/TermsDialog';
 
 // POST /bookings returns one of two shapes: the finished booking (direct/mock
 // provider) or a gateway redirect URL (Tap). One handler covers both.
@@ -241,7 +241,7 @@ function HourStepper({
 export function BookingFlow() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { t, money, lang } = useI18n();
+  const { t, money } = useI18n();
   const bookingCardRef = useRef<HTMLDivElement | null>(null);
   const slotPanelRef = useRef<HTMLElement | null>(null);
   const slotListRef = useRef<HTMLDivElement | null>(null);
@@ -347,6 +347,15 @@ export function BookingFlow() {
       .catch((e) => setError(e.message))
       .finally(() => setLoadingAvailability(false));
   }, [date, availabilityRetry]);
+
+  // Only point to D&D sessions while one can be booked.
+  const [dndOnSale, setDndOnSale] = useState(false);
+  useEffect(() => {
+    api
+      .getCached<{ dnd?: unknown }>('/hosts')
+      .then((r) => setDndOnSale(!!r.dnd))
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     // Prefill from the signed-in account so bookings link to their history.
@@ -627,6 +636,16 @@ export function BookingFlow() {
     }
   }
 
+  // Back from the payment page with the browser's Back button: the page comes
+  // back as it was left, with the button still busy.
+  useEffect(() => {
+    const onShow = (e: PageTransitionEvent) => {
+      if (e.persisted) setSubmitting(false);
+    };
+    window.addEventListener('pageshow', onShow);
+    return () => window.removeEventListener('pageshow', onShow);
+  }, []);
+
   // Clear the ?payment marker once seen, so a refresh doesn't re-show the banner.
   function dismissPayStatus() {
     searchParams.delete('payment');
@@ -779,6 +798,11 @@ export function BookingFlow() {
                     )}
                     <span className="slot-panel-kicker">{t('bk.yourTable')}</span>
                     <h2>{selectedTable.label}</h2>
+                    {dndOnSale && /D&D/.test(selectedTable.label) && (
+                      <p className="dnd-hint">
+                        {t('dnd.tableHint')} <Link to="/dnd">{t('dnd.tableLink')}</Link>
+                      </p>
+                    )}
                     <div className="slot-panel-meta">
                       <span>♟ {t('bk.seats', { n: selectedTable.capacity })}</span>
                       <span className={view!.freeSlots.length ? 'open' : 'closed'}>
@@ -844,7 +868,10 @@ export function BookingFlow() {
                             aria-label={`${slot} — ${free ? (halfLeft ? t('bk.halfLeft') : t('bk.open')) : t('bk.taken')}`}
                             onClick={() => setTimeSlot(slot)}
                           >
-                            <span>{slot}</span>
+                            <span>
+                              {slot}
+                              {Number(slot.slice(0, 2)) < 14 && ` (${t('wb.afterMidnight')})`}
+                            </span>
                             <small>{free ? (halfLeft ? t('bk.halfLeft') : t('bk.open')) : t('bk.taken')}</small>
                           </button>
                         );
@@ -1122,7 +1149,6 @@ export function BookingFlow() {
 
           {termsOpen && (
             <TermsDialog
-              title={termsTitle(lang)}
               onClose={() => setTermsOpen(false)}
               onAgree={() => {
                 setAcceptedTerms(true);
@@ -1148,61 +1174,6 @@ export function BookingFlow() {
           </div>
         </section>
       )}
-    </div>
-  );
-}
-
-/** The terms over the booking form: read, then close or agree. */
-function TermsDialog({
-  title,
-  onClose,
-  onAgree,
-}: {
-  title: string;
-  onClose: () => void;
-  onAgree: () => void;
-}) {
-  const { t } = useI18n();
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    document.addEventListener('keydown', onKey);
-    // The page behind stays put while the terms scroll.
-    const overflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => {
-      document.removeEventListener('keydown', onKey);
-      document.body.style.overflow = overflow;
-    };
-  }, [onClose]);
-  return (
-    <div className="terms-backdrop" onClick={onClose}>
-      <div
-        className="terms-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="terms-dialog-title"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="terms-dialog-head">
-          <h2 id="terms-dialog-title">{title}</h2>
-          <button type="button" className="terms-dialog-x" onClick={onClose} aria-label={t('bk.termsClose')}>
-            ✕
-          </button>
-        </div>
-        <div className="terms-dialog-body">
-          <TermsBody />
-        </div>
-        <div className="terms-dialog-actions">
-          <button type="button" onClick={onClose}>
-            {t('bk.termsClose')}
-          </button>
-          <button type="button" className="primary" onClick={onAgree} autoFocus>
-            {t('bk.termsAgree')}
-          </button>
-        </div>
-      </div>
     </div>
   );
 }

@@ -1,11 +1,11 @@
-import { Router } from 'express';
+import { Request, Response, Router } from 'express';
 import { validate } from '../../middleware/validate';
 import { bookingLimiter, promoLimiter } from '../../middleware/rateLimit';
 import { ApiError } from '../../middleware/error';
 import { env } from '../../config/env';
 import { paymentProvider } from '../../payment';
 import { z } from 'zod';
-import { createBookingSchema, codeParamSchema } from './bookings.schema';
+import { createBookingSchema, codeParamSchema, dndBookingSchema } from './bookings.schema';
 import {
   activeNewcomerCode,
   codeRefusal,
@@ -25,8 +25,10 @@ import { getCodeFee } from '../../utils/pricing';
 import { isoDate } from '../../utils/dates';
 import {
   createBooking,
+  dndCheckoutInput,
   finalizeCharge,
   getBookingByCode,
+  OnlineBookingInput,
   startBookingCheckout,
 } from './bookings.service';
 
@@ -49,46 +51,67 @@ bookingsRouter.post(
   validate(createBookingSchema, 'body'),
   async (req, res, next) => {
     try {
-      if (paymentProvider.kind === 'redirect') {
-        const base = publicBase(req);
-        const start = await startBookingCheckout(req.body, {
-          returnUrl: `${base}/api/bookings/tap/return`,
-          webhookUrl: `${base}/api/bookings/tap/webhook`,
-        }, req.user);
-        // A retry can discover that the earlier attempt actually succeeded. Hand
-        // back that booking rather than a second payment page.
-        if (start.booking) {
-          res.status(201).json({ booking: start.booking });
-          return;
-        }
-        res.status(201).json({ redirectUrl: start.redirectUrl, code: start.code });
-        return;
-      }
-      const booking = await createBooking(req.body, req.user);
-      res.status(201).json({ booking });
+      await checkout(req, res, req.body, '/api/bookings/tap/return');
     } catch (err) {
       next(err);
     }
   }
 );
 
+// POST /api/bookings/dnd — a D&D session with a chosen Dungeon Master.
+bookingsRouter.post(
+  '/dnd',
+  bookingLimiter,
+  optionalAuth,
+  validate(dndBookingSchema, 'body'),
+  async (req, res, next) => {
+    try {
+      await checkout(req, res, await dndCheckoutInput(req.body, req.user), '/api/bookings/tap/return/dnd');
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+async function checkout(req: Request, res: Response, input: OnlineBookingInput, returnPath: string) {
+  if (paymentProvider.kind === 'redirect') {
+    const base = publicBase(req);
+    const start = await startBookingCheckout(
+      input,
+      { returnUrl: `${base}${returnPath}`, webhookUrl: `${base}/api/bookings/tap/webhook` },
+      req.user,
+    );
+    // A retry can discover that the earlier attempt actually succeeded. Hand
+    // back that booking rather than a second payment page.
+    if (start.booking) {
+      res.status(201).json({ booking: start.booking });
+      return;
+    }
+    res.status(201).json({ redirectUrl: start.redirectUrl, code: start.code });
+    return;
+  }
+  res.status(201).json({ booking: await createBooking(input, req.user) });
+}
+
 // GET /api/bookings/tap/return — Tap redirects the customer's browser here with
 // ?tap_id=chg_xxx after they pay. We verify with Tap, then bounce the browser
 // to the confirmation (or the booking page with an error). Public by design —
 // it trusts nothing from the query beyond the charge id, which it re-verifies.
-bookingsRouter.get('/tap/return', async (req, res) => {
+// A D&D session comes back on /tap/return/dnd, to its own page.
+bookingsRouter.get(['/tap/return', '/tap/return/dnd'], async (req, res) => {
+  const page = req.path.endsWith('/dnd') ? 'dnd' : 'book';
   const site = env.publicUrl || `${req.protocol}://${req.get('host')}`;
   const chargeId = String(req.query.tap_id || '');
-  if (!chargeId) return res.redirect(`${site}/book?payment=error`);
+  if (!chargeId) return res.redirect(`${site}/${page}?payment=error`);
   try {
     const { outcome, code } = await finalizeCharge(chargeId, 'return');
     if (outcome === 'paid' && code) return res.redirect(`${site}/confirmation/${code}`);
-    if (outcome === 'review') return res.redirect(`${site}/book?payment=review`);
-    if (outcome === 'pending') return res.redirect(`${site}/book?payment=pending`);
-    return res.redirect(`${site}/book?payment=failed`);
+    if (outcome === 'review') return res.redirect(`${site}/${page}?payment=review`);
+    if (outcome === 'pending') return res.redirect(`${site}/${page}?payment=pending`);
+    return res.redirect(`${site}/${page}?payment=failed`);
   } catch (err) {
     console.error('[tap] return handler failed', err);
-    return res.redirect(`${site}/book?payment=error`);
+    return res.redirect(`${site}/${page}?payment=error`);
   }
 });
 

@@ -35,6 +35,7 @@ interface Pass {
   code?: string | null;
   totalCents?: number;
   hostName?: string | null;
+  hostKind?: string | null;
   checkedInAt?: string | null;
 }
 
@@ -143,7 +144,7 @@ export function CheckIn() {
                 : t('ci.payAtCounter')}
             </li>
           )}
-          {staff && pass.hostName && <li>{t('host.onBooking', { name: pass.hostName })}</li>}
+          {staff && pass.hostName && <li>{t(pass.hostKind === 'dnd' ? 'dnd.onBooking' : 'host.onBooking', { name: pass.hostName })}</li>}
         </ul>
 
         {staff && !pass.checkedIn && pass.isTonight === false && (

@@ -467,7 +467,7 @@ function TodayTab() {
               <td>{b.durationMin ? `${b.durationMin / 60}h` : '—'}</td>
               <td>
                 {b.partySize ?? '—'}
-                {b.hostName && <div className="muted">{t('host.onBooking', { name: b.hostName })}</div>}
+                {b.hostName && <div className="muted">{t(b.hostKind === 'dnd' ? 'dnd.onBooking' : 'host.onBooking', { name: b.hostName })}</div>}
               </td>
               <td>
                 <code>{b.verificationCode}</code>
@@ -1416,6 +1416,10 @@ function slotMinutes(hhmm: string) {
   return minutes < FLOOR_OPEN_MIN ? minutes + 24 * 60 : minutes;
 }
 
+// The server's D&D group size.
+const DND_PARTY_MIN = 3;
+const DND_PARTY_MAX = 6;
+
 // The server's table minimums, for a table without its own.
 function defaultMinParty(capacity: number) {
   return capacity >= 12 ? 5 : capacity >= 8 ? 4 : capacity >= 6 ? 3 : capacity >= 4 ? 2 : 1;
@@ -1743,7 +1747,7 @@ function TableFloorView({
                             </strong>
                             <small>
                               {b.partySize ? `${seatsLabel(b.partySize)} · ` : ''}
-                              {b.hostName ? `${t('host.onBooking', { name: b.hostName })} · ` : ''}
+                              {b.hostName ? `${t(b.hostKind === 'dnd' ? 'dnd.onBooking' : 'host.onBooking', { name: b.hostName })} · ` : ''}
                               <code>{b.verificationCode}</code>
                             </small>
                           </span>
@@ -1882,7 +1886,7 @@ function Receipt({ booking, date }: { booking: StaffBooking; date: string }) {
       {row(t('receipt.fee'), money(Math.max(0, booking.totalCents - (priceHasHost ? booking.hostFeeCents ?? 0 : 0))))}
       {booking.hostName
         ? row(
-            t('host.onBooking', { name: booking.hostName }),
+            t(booking.hostKind === 'dnd' ? 'dnd.onBooking' : 'host.onBooking', { name: booking.hostName }),
             !priceHasHost
               ? `${money(booking.hostFeeCents ?? 0)} (${t('receipt.atCounter')})`
               : booking.totalCents < (booking.hostFeeCents ?? 0)
@@ -1938,7 +1942,7 @@ function ManualBookingForm({
   const [hostsTry, setHostsTry] = useState(0);
   const [hostsState, setHostsState] = useState<'idle' | 'loading' | 'failed'>('idle');
   const [freeHosts, setFreeHosts] = useState<
-    { hostId: number; name: string; kind: 'normal' | 'clocktower'; hourlyCents: number }[]
+    { hostId: number; name: string; kind: 'normal' | 'clocktower' | 'dnd'; feeCents: number }[]
   >([]);
   // Bumped after a refusal: the form was open a while, so its times may be stale.
   const [reload, setReload] = useState(0);
@@ -1979,14 +1983,6 @@ function ManualBookingForm({
   // The ends this table can actually offer from this start: its next booking
   // and closing time are already in maxDuration. The server checks again.
   const ends = timeSlot ? endOptions(timeSlot, chosen?.maxDuration?.[timeSlot]) : [];
-  const fewest = sharing
-    ? SHARE_PARTY_MIN
-    : chosen?.minParty ?? (chosen ? defaultMinParty(chosen.capacity) : 1);
-  const most = sharing ? SHARE_PARTY_MAX : chosen?.capacity ?? 0;
-  const parties = chosen
-    ? Array.from({ length: Math.max(0, most - fewest + 1) }, (_, i) => fewest + i)
-    : [];
-
   // The length the form will send: the chosen end, or the first one offered.
   const length = durationMin === '' ? ends[0] ?? 0 : durationMin;
   // Hosts only for a whole table, booked ahead (not entered late).
@@ -2018,6 +2014,18 @@ function ManualBookingForm({
   const host = hostsAllowed
     ? freeHosts.find((h) => `${h.kind}:${h.hostId}` === hostChoice) ?? null
     : null;
+  // A D&D session is for 3 to 6 players, within what the table itself takes.
+  const dnd = host?.kind === 'dnd';
+  const tableMin = chosen?.minParty ?? (chosen ? defaultMinParty(chosen.capacity) : 1);
+  const fewest = sharing ? SHARE_PARTY_MIN : dnd ? Math.max(tableMin, DND_PARTY_MIN) : tableMin;
+  const seats = chosen?.capacity ?? 0;
+  const most = sharing ? SHARE_PARTY_MAX : dnd ? Math.min(seats, DND_PARTY_MAX) : seats;
+  const parties = chosen
+    ? Array.from({ length: Math.max(0, most - fewest + 1) }, (_, i) => fewest + i)
+    : [];
+  // A size the new table or host does not take becomes the nearest one it does.
+  const party: number | undefined =
+    partySize === '' ? parties[0] : parties[Math.min(Math.max(partySize - fewest, 0), parties.length - 1)];
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -2031,7 +2039,7 @@ function ManualBookingForm({
         guestName,
         contact,
         durationMin: durationMin === '' ? undefined : durationMin,
-        partySize: partySize === '' ? undefined : partySize,
+        partySize: party,
         notes: notes.trim() || undefined,
         share: sharing || undefined,
         host: host ? { kind: host.kind, hostId: host.hostId } : undefined,
@@ -2145,7 +2153,7 @@ function ManualBookingForm({
         <label className="field inline">
           {t('staff.people')}
           <select
-            value={partySize === '' ? fewest : partySize}
+            value={party ?? ''}
             disabled={parties.length === 0}
             onChange={(e) => setPartySize(Number(e.target.value))}
           >
@@ -2182,12 +2190,15 @@ function ManualBookingForm({
           {host && (
             <p className="muted">
               {t('staff.hostFeeCounter', {
-                amount: money(Math.round((host.hourlyCents * length) / 60)),
+                amount: money(host.feeCents),
               })}
+              {host.kind === 'dnd' && ` ${t('dnd.staffNote')}`}
             </p>
           )}
         </div>
       )}
+      {/* Dungeon Masters are only listed for a D&D length. */}
+      {hostsAllowed && length !== 180 && length !== 240 && <p className="muted">{t('dnd.staffLength')}</p>}
       <div className="row">
         <label className="field inline">
           {t('bk.name')}

@@ -16,6 +16,7 @@ import { NavScroll } from './components/NavScroll';
 const GamesPage = lazy(() => import('./pages/GamesPage').then((m) => ({ default: m.GamesPage })));
 const MenuPage = lazy(() => import('./pages/MenuPage').then((m) => ({ default: m.MenuPage })));
 const BookingFlow = lazy(() => import('./pages/BookingFlow').then((m) => ({ default: m.BookingFlow })));
+const DndPage = lazy(() => import('./pages/DndPage').then((m) => ({ default: m.DndPage })));
 const Confirmation = lazy(() => import('./pages/Confirmation').then((m) => ({ default: m.Confirmation })));
 const StaffLogin = lazy(() => import('./pages/StaffLogin').then((m) => ({ default: m.StaffLogin })));
 const StaffDashboard = lazy(() => import('./pages/StaffDashboard').then((m) => ({ default: m.StaffDashboard })));
@@ -211,6 +212,7 @@ export function App() {
             <Route path="/verify-email" element={<VerifyEmail />} />
             <Route path="/support/:id" element={<SupportThreadPage />} />
             <Route path="/book" element={<BookingFlow />} />
+            <Route path="/dnd" element={<DndPage />} />
             <Route path="/confirmation/:code" element={<Confirmation />} />
             {/* Public auth page — separate from the staff namespace. */}
             <Route path="/register" element={<StaffLogin />} />

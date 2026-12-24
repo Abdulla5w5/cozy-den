@@ -33,6 +33,11 @@ import { isLateStart, SESSION_MIN } from './slots';
 const PEAK_DAYS = new Set([4, 5, 6]); // Thursday, Friday, Saturday
 const SATURDAY = 6;
 
+/** Thursday to Saturday, by the evening's date. */
+export function isPeakDate(date: string): boolean {
+  return PEAK_DAYS.has(new Date(`${date}T00:00:00Z`).getUTCDay());
+}
+
 /**
  * A big table is not worth taking out of service for a pair, so each size takes
  * a minimum party — roughly half its seats. Kept here, next to the per-seat

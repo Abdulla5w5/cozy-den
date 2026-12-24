@@ -81,6 +81,7 @@ export interface StaffPass extends PublicPass {
   code: string | null;
   totalCents: number;
   hostName: string | null;
+  hostKind: string | null;
   checkedInAt: string | null;
   status: string;
 }
@@ -116,12 +117,13 @@ async function find(token: string): Promise<Found | null> {
     counter_cents: number;
     price_edited_at: Date | null;
     host_name: string | null;
+    host_kind: string | null;
     checked_in_at: Date | null;
     source: string;
   }>(
     `SELECT b.id, b.source, t.label || CASE WHEN b.half IS NOT NULL THEN ' (shared)' ELSE '' END AS label, to_char(b.booking_date, 'YYYY-MM-DD') AS d, b.time_slot,
             b.duration_min, b.party_size, b.status, b.guest_name, b.guest_phone,
-            b.guest_email, b.verification_code, b.total_cents, b.counter_cents, b.price_edited_at, h.display_name AS host_name,
+            b.guest_email, b.verification_code, b.total_cents, b.counter_cents, b.price_edited_at, h.display_name AS host_name, b.host_kind,
             b.checked_in_at
        FROM bookings b
        JOIN tables t ON t.id = b.table_id
@@ -163,6 +165,7 @@ async function find(token: string): Promise<Found | null> {
       code: r.verification_code,
       totalCents: r.total_cents,
       hostName: r.host_name,
+      hostKind: r.host_kind,
       checkedInAt: r.checked_in_at?.toISOString() ?? null,
     };
   }
@@ -216,6 +219,7 @@ async function find(token: string): Promise<Found | null> {
       code: r.verification_code,
       totalCents: r.amount_cents,
       hostName: null,
+      hostKind: null,
       checkedInAt: r.checked_in_at?.toISOString() ?? null,
     };
   }
@@ -271,6 +275,7 @@ async function find(token: string): Promise<Found | null> {
       code: null,
       totalCents: r.amount_cents,
       hostName: null,
+      hostKind: null,
       checkedInAt: r.checked_in_at?.toISOString() ?? null,
     };
   }

@@ -54,7 +54,8 @@ export function Confirmation() {
 
       <div className="summary">
         <p>
-          <strong>{booking.tableLabel}</strong> · {booking.date} · {booking.timeSlot}{' '}
+          <strong>{booking.tableLabel}</strong> · {booking.date} · {booking.timeSlot}
+          {Number(booking.timeSlot.slice(0, 2)) < 14 ? ` (${t('wb.afterMidnight')})` : ''}{' '}
           ({t('bk.sessionHours', { n: formatHours(booking.durationMin) })})
         </p>
         <ul>
@@ -66,7 +67,13 @@ export function Confirmation() {
           </li>
           {booking.hostKind && (
             <li>
-              {t(`host.kind.${booking.hostKind}`)} —{' '}
+              {t(`host.kind.${booking.hostKind}`)}
+              {booking.hostKind === 'dnd' && booking.hostName && (
+                <>
+                  : <bdi>{booking.hostName}</bdi>
+                </>
+              )}{' '}
+              —{' '}
               {!priceHasHost
                 ? `${money(booking.hostFeeCents ?? 0)} (${t('receipt.atCounter')})`
                 : booking.totalCents < (booking.hostFeeCents ?? 0)

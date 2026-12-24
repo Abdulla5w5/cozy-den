@@ -19,14 +19,19 @@ export const HOST_NOTICE_MS = 24 * 60 * 60 * 1000;
 
 export type HostKind = 'normal' | 'clocktower';
 
+/** What a booking's host is there for: the two options, or a D&D session's
+ *  Dungeon Master (dnd.service.ts). */
+export type BookedHostKind = HostKind | 'dnd';
+
 /** Blood on the Clocktower needs at least this many players (client, Nov 2026). */
 export const CLOCKTOWER_MIN_PLAYERS = 5;
 
 /** Which tick on a host's profile each option needs. Fixed identifiers only:
  *  these go straight into SQL. */
-const KIND_COLUMN: Record<HostKind, string> = {
+const KIND_COLUMN: Record<BookedHostKind, string> = {
   normal: 'offers_board_games',
   clocktower: 'offers_clocktower',
+  dnd: 'offers_dnd',
 };
 
 export interface HostOption {
@@ -137,7 +142,7 @@ export function hostTimingRefusal(date: string, timeSlot: string, now = Date.now
 // so a sitting past midnight is handled the same way as a table booking.
 // $4 is the asker's checkout-token hash: their OWN unfinished checkout does not
 // count against them, because checkout releases it when they try again.
-const FREE_FOR_WINDOW = `
+export const FREE_FOR_WINDOW = `
   EXISTS (SELECT 1 FROM host_availability a
            WHERE a.host_id = h.user_id
              AND booking_window(a.avail_date, a.time_slot, a.duration_min)
@@ -188,8 +193,9 @@ export async function listAvailableOptions(
 export interface FreeHost {
   hostId: number;
   name: string;
-  kind: HostKind;
-  hourlyCents: number;
+  kind: BookedHostKind;
+  /** Their fee for this sitting, whole group. */
+  feeCents: number;
 }
 
 /**
@@ -201,6 +207,8 @@ export async function listFreeHostsForStaff(
   date: string,
   timeSlot: string,
   durationMin: number,
+  /** The lengths a D&D session can be; none while D&D is not on sale that day. */
+  dndLengths: readonly number[] = [],
 ): Promise<FreeHost[]> {
   if (isLateStart(timeSlot)) return [];
   const out: FreeHost[] = [];
@@ -212,26 +220,45 @@ export async function listFreeHostsForStaff(
       [date, timeSlot, durationMin, null],
     );
     for (const r of rows) {
-      out.push({ hostId: r.user_id, name: r.display_name, kind: option.kind, hourlyCents: option.hourlyCents });
+      out.push({ hostId: r.user_id, name: r.display_name, kind: option.kind, feeCents: hostFeeCents(option.hourlyCents, durationMin) });
     }
+  }
+  if (dndLengths.includes(durationMin)) {
+    const { rows } = await query<{ user_id: number; display_name: string; fee: number }>(
+      `SELECT h.user_id, h.display_name, h.dnd_session_cents AS fee FROM hosts h
+        WHERE h.is_active AND h.offers_dnd AND h.dnd_session_cents IS NOT NULL AND ${FREE_FOR_WINDOW}
+        ORDER BY h.display_name`,
+      [date, timeSlot, durationMin, null],
+    );
+    for (const r of rows) out.push({ hostId: r.user_id, name: r.display_name, kind: 'dnd', feeCents: r.fee });
   }
   return out;
 }
 
 /** The staff form's choice, checked: that host, offering that option, free then. */
 export async function hostForStaffBooking(
-  kind: HostKind,
+  kind: BookedHostKind,
   hostId: number,
   date: string,
   timeSlot: string,
   durationMin: number,
-): Promise<{ hostId: number; hourlyCents: number }> {
+): Promise<{ hostId: number; feeCents: number }> {
   if (isLateStart(timeSlot)) throw new ApiError(400, 'A game host is not available for late seatings.');
   const option = pricedOptions(await getHostRates()).find((o) => o.kind === kind);
-  if (!option) throw new ApiError(409, 'That host option is not available.');
-  const { rows } = await query(hostFreeSql(kind), [date, timeSlot, durationMin, null, hostId]);
+  if (!option && kind !== 'dnd') throw new ApiError(409, 'That host option is not available.');
+  const { rows } = await query<{ dnd_fee: number | null }>(hostFreeSql(kind), [
+    date,
+    timeSlot,
+    durationMin,
+    null,
+    hostId,
+  ]);
   if (!rows[0]) throw new ApiError(409, HOST_NOT_FREE);
-  return { hostId, hourlyCents: option.hourlyCents };
+  if (option) return { hostId, feeCents: hostFeeCents(option.hourlyCents, durationMin) };
+  if (rows[0].dnd_fee === null) {
+    throw new ApiError(409, 'This Dungeon Master has no fee yet. An admin sets it in Hosts.');
+  }
+  return { hostId, feeCents: rows[0].dnd_fee };
 }
 
 /**
@@ -242,7 +269,7 @@ export async function hostForStaffBooking(
  */
 export async function lockHostForStaffBooking(
   db: Pick<PoolClient, 'query'>,
-  kind: HostKind,
+  kind: BookedHostKind,
   hostId: number,
   date: string,
   timeSlot: string,
@@ -259,7 +286,7 @@ export async function lockHostForStaffBooking(
 }
 
 const HOST_NOT_FREE = 'That host is not free for this time. Pick another host or time.';
-const hostFreeSql = (kind: HostKind) => `SELECT 1 FROM hosts h
+const hostFreeSql = (kind: BookedHostKind) => `SELECT h.dnd_session_cents AS dnd_fee FROM hosts h
       WHERE h.user_id = $5 AND h.is_active AND h.${KIND_COLUMN[kind]} AND ${FREE_FOR_WINDOW}`;
 
 export interface HostEarnings {

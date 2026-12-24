@@ -58,6 +58,9 @@ export function StaffPricing() {
   // an option off sale.
   const [hostNormal, setHostNormal] = useState('');
   const [hostClocktower, setHostClocktower] = useState('');
+  // One D&D seat for the session. Blank takes D&D off sale on those days.
+  const [dndOffPeak, setDndOffPeak] = useState('');
+  const [dndPeak, setDndPeak] = useState('');
 
   const [date, setDate] = useState('');
   const [label, setLabel] = useState('');
@@ -68,7 +71,12 @@ export function StaffPricing() {
       .get<{
         rates: Rates;
         overrides: Override[];
-        hostRates: { normalHourlyCents: number | null; clocktowerHourlyCents: number | null };
+        hostRates: {
+          normalHourlyCents: number | null;
+          clocktowerHourlyCents: number | null;
+          dndOffPeakCents: number | null;
+          dndPeakCents: number | null;
+        };
       }>(
         '/staff/pricing',
       )
@@ -77,6 +85,8 @@ export function StaffPricing() {
         setOverrides(r.overrides);
         setHostNormal(kdOrBlank(r.hostRates.normalHourlyCents));
         setHostClocktower(kdOrBlank(r.hostRates.clocktowerHourlyCents));
+        setDndOffPeak(kdOrBlank(r.hostRates.dndOffPeakCents));
+        setDndPeak(kdOrBlank(r.hostRates.dndPeakCents));
         setPeak(toKd(r.rates.peakCents));
         setOffPeak(toKd(r.rates.offPeakCents));
         setLatePeak(toKd(r.rates.latePeakCents));
@@ -142,11 +152,13 @@ export function StaffPricing() {
   async function saveHostRates(e: FormEvent) {
     e.preventDefault();
     setNote(null);
-    if (![hostNormal, hostClocktower].every(isKdOrBlank)) return setNote(t('pr.badNumber'));
+    if (![hostNormal, hostClocktower, dndOffPeak, dndPeak].every(isKdOrBlank)) return setNote(t('pr.badNumber'));
     try {
       await api.put('/staff/pricing/hosts', {
         normalHourlyCents: centsOrNull(hostNormal),
         clocktowerHourlyCents: centsOrNull(hostClocktower),
+        dndOffPeakCents: centsOrNull(dndOffPeak),
+        dndPeakCents: centsOrNull(dndPeak),
       });
       setNote(t('pr.saved'));
       load();
@@ -247,6 +259,28 @@ export function StaffPricing() {
             <input
               value={hostClocktower}
               onChange={(e) => setHostClocktower(e.target.value)}
+              inputMode="decimal"
+              placeholder={t('pr.hostOff')}
+            />
+          </label>
+        </div>
+        <h3>{t('pr.dndTitle')}</h3>
+        <p className="muted">{t('pr.dndHelp')}</p>
+        <div className="row">
+          <label className="field inline">
+            {t('pr.dndOffPeak')}
+            <input
+              value={dndOffPeak}
+              onChange={(e) => setDndOffPeak(e.target.value)}
+              inputMode="decimal"
+              placeholder={t('pr.hostOff')}
+            />
+          </label>
+          <label className="field inline">
+            {t('pr.dndPeak')}
+            <input
+              value={dndPeak}
+              onChange={(e) => setDndPeak(e.target.value)}
               inputMode="decimal"
               placeholder={t('pr.hostOff')}
             />

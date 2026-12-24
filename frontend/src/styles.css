@@ -10097,3 +10097,126 @@ button:where(.link:not(.danger), .tabs .active):hover:not(:disabled) {
   font-weight: 700;
   overflow-wrap: anywhere;
 }
+
+/* D&D sessions: the booking page and the home section. */
+.dnd-page {
+  max-width: 780px;
+  margin-inline: auto;
+}
+.dnd-intro {
+  margin-bottom: 1.5rem;
+}
+.dnd-intro h1 {
+  margin: 0.25rem 0 0.5rem;
+  font-size: clamp(2rem, 5vw, 3.2rem);
+  line-height: 1;
+}
+.dnd-intro > p {
+  margin: 0 0 1rem;
+  line-height: 1.5;
+}
+.dnd-step {
+  margin-block: 1.75rem 0;
+}
+.dnd-step > h2 {
+  margin: 0 0 0.75rem;
+  font-size: 1.25rem;
+}
+/* Weeks of days would be a long wall on a phone: they scroll in their own box. */
+.dnd-days,
+.dnd-starts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 0.5rem;
+}
+.dnd-days {
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 2px 4px 4px 2px;
+}
+.booking-slot.dnd-day,
+.dnd-starts .booking-slot {
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 0.1rem;
+}
+.dnd-page .booking-slot span {
+  font-size: 0.85rem;
+}
+.dnd-page .booking-slot small {
+  font-size: 0.72rem;
+  text-transform: none;
+}
+.dnd-masters .host-card {
+  align-items: flex-start;
+  padding: 0.8rem;
+}
+.dnd-masters .host-card img,
+.dnd-masters .host-initial {
+  width: 64px;
+  height: 64px;
+}
+.dnd-masters .host-card-text strong {
+  font-size: 1.05rem;
+}
+.dnd-masters .host-card-text small {
+  font-size: 0.8rem;
+}
+.dnd-bio {
+  font-size: 0.88rem;
+  font-weight: 400;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.dnd-empty {
+  padding: 1.25rem;
+  border: 2px dashed var(--outline-variant);
+  border-radius: 14px;
+  line-height: 1.5;
+}
+.dnd-hint {
+  margin: 0.35rem 0 0;
+  font-size: 0.85rem;
+}
+.dnd-die {
+  display: grid;
+  place-items: center;
+  justify-self: center;
+  width: clamp(130px, 22vw, 210px);
+  aspect-ratio: 1 / 1.1;
+  background: var(--orange);
+  clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%);
+  color: #fff;
+  font-family: 'Blokhaus', 'Baloo 2 Local', sans-serif;
+  font-size: clamp(3rem, 6vw, 4.6rem);
+}
+@media (max-width: 480px) {
+  .dnd-page .host-tokens li {
+    padding: 0.5rem;
+    font-size: 0.8rem;
+  }
+}
+[dir='rtl'] .dnd-intro h1 {
+  line-height: 1.3;
+}
+.dnd-hint a,
+.dnd-page .actions a {
+  display: inline-block;
+  padding-block: 0.35rem;
+  color: var(--green);
+  font-weight: 800;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.host-tokens li.price {
+  margin: 0;
+}
+/* The light rule above has no dark twin: a chosen length went grey on hover. */
+[data-theme='dark'] .share-option.active:hover:not(:disabled) {
+  background: #d96500;
+  color: #fff;
+}
+.dnd-starts .booking-slot span {
+  white-space: nowrap;
+}

@@ -64,7 +64,8 @@ export function NewcomerBanner({ loggedIn, authKey }: { loggedIn: boolean; authK
     pathname.startsWith('/c/') ||
     pathname.startsWith('/confirmation/') ||
     /[?&](seat|reserve|pass|next)=/.test(search) ||
-    pathname === '/book'
+    pathname === '/book' ||
+    pathname === '/dnd'
   ) {
     return null;
   }

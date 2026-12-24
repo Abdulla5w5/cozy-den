@@ -1,7 +1,7 @@
 import { NextFunction, Request, Response, Router } from 'express';
 import { z } from 'zod';
 import { validate } from '../../middleware/validate';
-import { requireAuth } from '../../middleware/auth';
+import { optionalAuth, requireAuth } from '../../middleware/auth';
 import { ApiError } from '../../middleware/error';
 import { getAccountFlags } from '../auth/auth.service';
 import { isoDate } from '../../utils/dates';
@@ -16,6 +16,7 @@ import {
   listPublicOptions,
   removeAvailability,
 } from './hosts.service';
+import { dndOnSale, listDndOpenings } from './dnd.service';
 
 export const hostsRouter = Router();
 
@@ -46,7 +47,7 @@ async function requireHost(req: Request, _res: Response, next: NextFunction) {
 // page. No names, and no availability: that depends on the sitting.
 hostsRouter.get('/', async (_req, res, next) => {
   try {
-    res.json({ options: await listPublicOptions() });
+    res.json({ options: await listPublicOptions(), dnd: await dndOnSale() });
   } catch (err) {
     next(err);
   }
@@ -64,6 +65,22 @@ async function requireHostAccount(req: Request, _res: Response, next: NextFuncti
     next(err);
   }
 }
+
+// GET /api/hosts/dnd — the Dungeon Masters and every session open to book with
+// them. Public: names and photos are what customers choose from.
+hostsRouter.get('/dnd', optionalAuth, validate(z.object({ retry: retryTokenSchema }), 'query'), async (req, res, next) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    res.json(
+      await listDndOpenings({
+        retryTokenHash: hashRetryToken(req.query.retry as string | undefined),
+        accountId: req.user?.sub ?? null,
+      }),
+    );
+  } catch (err) {
+    next(err);
+  }
+});
 
 const availableQuery = z.object({
   date: isoDate(),

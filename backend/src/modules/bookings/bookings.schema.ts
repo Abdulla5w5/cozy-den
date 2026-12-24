@@ -18,6 +18,14 @@ const durationMin = z
 // table row is loaded. This is the sanity rail.
 const partySize = z.number().int().min(1).max(100);
 
+// Postgres text cannot hold a NUL.
+const guestName = z
+  .string()
+  .trim()
+  .min(1)
+  .max(120)
+  .refine((v) => !v.includes('\u0000'), 'That name cannot be used.');
+
 // Guest checkout: table only — no game pre-selection, no food/drink ordering.
 // Payment is the flat table-holding fee (server-priced).
 export const createBookingSchema = z.object({
@@ -26,7 +34,7 @@ export const createBookingSchema = z.object({
   timeSlot: z
     .string()
     .refine(isValidStart, 'timeSlot must be a valid 30-minute start time within opening hours'),
-  guestName: z.string().trim().min(1).max(120),
+  guestName,
   // The phone is how staff reach the customer, so every online booking has
   // one. The email only comes from a signed-in account (history, receipt).
   guestPhone: kuwaitPhoneSchema,
@@ -53,6 +61,28 @@ export const createBookingSchema = z.object({
   paymentToken: z.string().min(1).max(200).optional(),
 });
 
+// A D&D session: the customer picks the Dungeon Master and the time; the server
+// finds the D&D table. The rules and the price are checked in the service.
+export const dndBookingSchema = createBookingSchema
+  .pick({
+    date: true,
+    timeSlot: true,
+    guestName: true,
+    guestPhone: true,
+    acceptedTerms: true,
+    retryToken: true,
+    paymentToken: true,
+  })
+  .extend({
+    dungeonMasterId: z.number().int().positive().max(2147483647),
+    durationMin,
+    partySize,
+    // What the customer was shown; refused if a price has changed since.
+    expectedTotalCents: z.number().int().min(0).max(1000000).optional(),
+  });
+
+export type DndBookingInput = z.infer<typeof dndBookingSchema>;
+
 export type CreateBookingInput = z.infer<typeof createBookingSchema>;
 
 // What staff keep on a booking, for staff eyes only. Empty clears it.
@@ -72,7 +102,7 @@ export const staffCreateBookingSchema = z.object({
   timeSlot: z
     .string()
     .refine(isValidStart, 'timeSlot must be a valid 30-minute start time within opening hours'),
-  guestName: z.string().trim().min(1).max(120),
+  guestName,
   contact: z.string().trim().min(3).max(200),
   durationMin: durationMin.optional(),
   partySize: partySize.optional(),
@@ -81,7 +111,7 @@ export const staffCreateBookingSchema = z.object({
   // A host the group asked for, picked by staff from those free then.
   host: z
     .object({
-      kind: z.enum(['normal', 'clocktower']),
+      kind: z.enum(['normal', 'clocktower', 'dnd']),
       hostId: z.number().int().positive().max(2147483647),
     })
     .optional(),

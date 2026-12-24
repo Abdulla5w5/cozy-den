@@ -132,12 +132,13 @@ export async function getBookingsForDate(date: string): Promise<TodayBooking[]> 
     counter_cents: number;
     half: 1 | 2 | null;
     host_fee_cents: number;
+    host_kind: string | null;
     host_name: string | null;
     entered_late: boolean;
   }>(
     `SELECT b.id, b.verification_code, b.time_slot, b.guest_name, b.guest_email, b.guest_phone,
             b.table_id, t.label AS table_label, b.status, b.source, b.total_cents, b.price_edited_at,
-            b.duration_min, b.party_size, b.staff_notes, b.counter_cents, b.half, b.host_fee_cents, h.display_name AS host_name,
+            b.duration_min, b.party_size, b.staff_notes, b.counter_cents, b.half, b.host_fee_cents, b.host_kind, h.display_name AS host_name,
             b.entered_late
        FROM bookings b
        JOIN tables t ON t.id = b.table_id
@@ -195,6 +196,7 @@ export async function getBookingsForDate(date: string): Promise<TodayBooking[]> 
     notes: r.staff_notes ?? '',
     counterCents: r.counter_cents,
     half: r.half,
+    hostKind: r.host_kind,
     hostName: r.host_name,
     hostFeeCents: r.host_fee_cents,
     items: itemsByBooking.get(r.id) ?? [],

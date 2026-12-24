@@ -75,6 +75,7 @@ import {
   getBookingById,
   previewBookingChange,
 } from '../bookings/bookings.service';
+import { DND_LENGTHS, dndSeatCents, getDndSeatPrices, setDndSeatPrices } from '../hosts/dnd.service';
 import { isoDate, isoMonth } from '../../utils/dates';
 import { isValidStart } from '../../utils/slots';
 import { getAvailability } from '../tables/tables.service';
@@ -724,7 +725,7 @@ staffRouter.get('/pricing', requireAdmin, async (_req, res, next) => {
       rates: await getRates(),
       overrides: await listOverrides(new Date().toISOString().slice(0, 10)),
       priceSets: await listPriceSets(),
-      hostRates: await getHostRates(),
+      hostRates: { ...(await getHostRates()), ...(await getDndSeatPrices()) },
       codes: await listCodes(),
     });
   } catch (err) {
@@ -780,13 +781,20 @@ const hostRatesSchema = z.object({
   // Null takes the option off sale.
   normalHourlyCents: z.number().int().min(0).max(100000).nullable(),
   clocktowerHourlyCents: z.number().int().min(0).max(100000).nullable(),
+  // One D&D seat for the session. Left out keeps them; null takes D&D off sale.
+  dndOffPeakCents: z.number().int().min(0).max(100000).nullable().optional(),
+  dndPeakCents: z.number().int().min(0).max(100000).nullable().optional(),
 });
 
 // PUT /api/staff/pricing/hosts — the price per hour of each host option.
 staffRouter.put('/pricing/hosts', requireAdmin, validate(hostRatesSchema), async (req, res, next) => {
   try {
     await setHostRates(req.body);
-    res.json({ hostRates: await getHostRates() });
+    const { dndOffPeakCents, dndPeakCents } = req.body;
+    if (dndOffPeakCents !== undefined && dndPeakCents !== undefined) {
+      await setDndSeatPrices({ dndOffPeakCents, dndPeakCents });
+    }
+    res.json({ hostRates: { ...(await getHostRates()), ...(await getDndSeatPrices()) } });
   } catch (err) {
     next(err);
   }
@@ -972,7 +980,15 @@ staffRouter.get('/hosts/free', requireStaff, validate(freeHostsQuery, 'query'), 
   try {
     const q = req.query as unknown as z.infer<typeof freeHostsQuery>;
     res.set('Cache-Control', 'no-store');
-    res.json({ hosts: await listFreeHostsForStaff(q.date, q.timeSlot, Number(q.durationMin)) });
+    const dndSeat = await dndSeatCents(q.date);
+    res.json({
+      hosts: await listFreeHostsForStaff(
+        q.date,
+        q.timeSlot,
+        Number(q.durationMin),
+        dndSeat === null ? [] : DND_LENGTHS,
+      ),
+    });
   } catch (err) {
     next(err);
   }

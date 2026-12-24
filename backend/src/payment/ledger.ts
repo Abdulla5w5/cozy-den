@@ -1,4 +1,5 @@
 import { query, withTransaction } from '../db/pool';
+import { ApiError } from '../middleware/error';
 
 export type PaymentState =
   | 'created'
@@ -56,7 +57,9 @@ export async function attachPayment(input: AttachPaymentInput): Promise<void> {
       [input.chargeId, input.bookingId],
     );
     if (booking.rows.length !== 1) {
-      throw new Error(`Booking ${input.bookingId} is no longer awaiting payment.`);
+      // A second try from the same customer released this one while its charge
+      // was being opened. The payment page is never shown, so nothing is paid.
+      throw new ApiError(409, 'Your booking was sent twice, so this copy was dropped. Please check it and try again.');
     }
 
     const state = input.state ?? 'pending';

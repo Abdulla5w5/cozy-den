@@ -101,7 +101,8 @@ export function formatReceiptEmail(booking: {
   totalCents: number;
   durationMin: number;
   partySize: number;
-  hostKind?: 'normal' | 'clocktower' | null;
+  hostKind?: 'normal' | 'clocktower' | 'dnd' | null;
+  hostName?: string | null;
   hostFeeCents?: number;
   /** The QR pass link, when the site's address is known. */
   passUrl?: string | null;
@@ -128,7 +129,9 @@ export function formatReceiptEmail(booking: {
       `Time:  ${session}`,
       `Table: ${booking.tableLabel}`,
       `Party: ${booking.partySize} ${booking.partySize === 1 ? 'guest' : 'guests'}`,
-      ...(booking.hostKind
+      ...(booking.hostKind === 'dnd'
+        ? [`Dungeon Master: ${booking.hostName ?? ''} (${money(booking.hostFeeCents ?? 0)})`]
+        : booking.hostKind
         ? [
             `Host:  ${booking.hostKind === 'clocktower' ? 'Blood on the Clocktower host' : 'Private game host'} (${money(booking.hostFeeCents ?? 0)})`,
           ]

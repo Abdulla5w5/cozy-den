@@ -7,6 +7,7 @@ import { EventItem, Game, MenuItem } from '../types';
 import { GameCard, tileFor } from '../components/GameCard';
 import { DateTile, EventTag, EventTokens, SeatsMeter } from '../components/EventTicket';
 import { HostSection } from '../components/HostSection';
+import { DndSection } from '../components/DndSection';
 import { ReviewSlider } from '../components/ReviewSlider';
 import { Roadmap } from '../components/Roadmap';
 
@@ -148,6 +149,7 @@ export function Home() {
       </section>
 
       <HostSection />
+      <DndSection />
 
       {events.length > 0 && (
         <section className="section events-home">

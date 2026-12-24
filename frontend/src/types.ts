@@ -151,7 +151,7 @@ export interface Booking {
   priced?: boolean;
   /** The private game host on the booking, if any: the option chosen, who was
    *  assigned, and the fee. */
-  hostKind?: 'normal' | 'clocktower' | null;
+  hostKind?: 'normal' | 'clocktower' | 'dnd' | null;
   hostName?: string | null;
   hostFeeCents?: number;
   /** The QR check-in pass key; only on the customer's own bookings. */
@@ -187,6 +187,7 @@ export interface StaffBooking {
   counterCents?: number;
   /** 1 or 2 for half of a shared table; null for the whole table. */
   half?: 1 | 2 | null;
+  hostKind?: 'normal' | 'clocktower' | 'dnd' | null;
   hostName?: string | null;
   hostFeeCents?: number;
   items: { name: string; quantity: number }[];

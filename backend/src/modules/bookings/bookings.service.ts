@@ -18,7 +18,7 @@ import {
 import { mailer, formatReceiptEmail, formatStaffBookingAlert } from '../../notifications/mailer';
 import { bookingAlertRecipients } from '../../notifications/staffRecipients';
 import { notifyStaff } from '../../notifications/notify';
-import { BookingChanges, CreateBookingInput, StaffCreateBookingInput } from './bookings.schema';
+import { BookingChanges, CreateBookingInput, DndBookingInput, StaffCreateBookingInput } from './bookings.schema';
 import { normalizeKuwaitiPhone } from '../../utils/phone';
 import { hasPrice } from '../../utils/hasPrice';
 import { findCode, resolvePromoCode } from '../promo/codes.service';
@@ -26,13 +26,21 @@ import { getAvailability } from '../tables/tables.service';
 import { hashRetryToken } from '../../utils/retryToken';
 import {
   assignHost,
+  BookedHostKind,
   CLOCKTOWER_MIN_PLAYERS,
   hostEmailForBooking,
   hostFeeCents,
   hostForStaffBooking,
-  HostKind,
   lockHostForStaffBooking,
 } from '../hosts/hosts.service';
+import {
+  DND_MIN_PLAYERS,
+  dndRefusal,
+  dndSeatCents,
+  dungeonMasterFor,
+  findDndTable,
+  OWN_DND_HOLD,
+} from '../hosts/dnd.service';
 import { ensureCheckinToken, newCheckinToken } from '../checkin/checkin.service';
 
 // Legacy line items are still surfaced for pre-overhaul bookings; new bookings
@@ -68,7 +76,7 @@ export interface BookingView {
   half: 1 | 2 | null;
   /** The private game host on this booking, if any, and their fee. The option
    *  is what the customer chose; the name is who was assigned. */
-  hostKind: HostKind | null;
+  hostKind: BookedHostKind | null;
   hostName: string | null;
   hostFeeCents: number;
   /** The QR check-in pass key (migration 050). Only ever given to whoever
@@ -332,7 +340,7 @@ interface InsertParams {
   retryTokenHash?: string | null;
   /** A private game host, and their fee for this sitting (migration 049). */
   hostId?: number | null;
-  hostKind?: HostKind | null;
+  hostKind?: BookedHostKind | null;
   hostFeeCents?: number;
   /** Staff entered it after it had started (migration 059). */
   enteredLate?: boolean;
@@ -392,14 +400,14 @@ async function insertBooking(
       if (db) await db.query('ROLLBACK TO SAVEPOINT insert_booking');
       const e = err as { code?: string; constraint?: string };
       if (e.code === '23P01' && e.constraint === 'bookings_no_overlap') {
-        throw new ApiError(409, ALREADY_BOOKED);
+        throw new ApiError(409, ALREADY_BOOKED, { reason: 'taken' });
       }
       if (e.code === '23P01' && e.constraint === 'bookings_host_no_overlap') {
-        throw new ApiError(409, 'That host was just booked for this time. Please try again.');
+        throw new ApiError(409, 'That host was just booked for this time. Please try again.', { reason: 'taken' });
       }
       // The host was removed from the café as this was saved.
       if (e.code === '23503' && e.constraint === 'bookings_host_id_fkey') {
-        throw new ApiError(409, 'That host is no longer available. Please pick another.');
+        throw new ApiError(409, 'That host is no longer available. Please pick another.', { reason: 'taken' });
       }
       if (e.code === '23505' && e.constraint?.startsWith('bookings_newcomer_')) {
         throw new ApiError(
@@ -424,30 +432,21 @@ async function insertBooking(
   throw new ApiError(500, 'Could not allocate a unique verification code.');
 }
 
-/**
- * Guest checkout: table only. Flow (never charge without a reserved window,
- * never strand a charge):
- *   1. Reserve the 2h window with a 'pending_payment' row (atomic via the
- *      exclusion constraint).
- *   2. Charge the flat table-holding fee via the configured provider.
- *   3. Success -> 'pending' (awaiting arrival); decline -> 'cancelled' (frees
- *      the window) and 402.
- */
-export async function createBooking(
-  input: CreateBookingInput,
-  account?: { sub: number; email: string },
-): Promise<BookingView> {
-  if (input.date < todayIso()) throw new ApiError(400, 'Cannot book a date in the past.');
-  // The date check alone let any slot on today through, hours after it began.
-  // The availability list already hides these; this is the rule itself, for a
-  // page left open past the slot or a request that never saw that list.
-  // (Staff bookings may use the half hour running now: a walk-in for the 16:00
-  // slot is recorded at 16:10.)
-  if (slotHasStarted(input.date, input.timeSlot)) {
-    throw new ApiError(400, 'That time has already passed. Please pick a later slot.');
-  }
-  const table = await assertTableExists(input.tableId);
+/** What checkout takes: a table booking as the site sends it, or a D&D session,
+ *  whose table the server has chosen (startDnd*). */
+export type OnlineBookingInput = CreateBookingInput & {
+  dnd?: { masterId: number; expectedTotalCents?: number };
+};
 
+/**
+ * Check, price and reserve an online booking, as 'pending_payment'. Shared by
+ * both checkouts, so the two never price the same booking apart.
+ */
+async function reserveOnline(
+  input: OnlineBookingInput,
+  table: { capacity: number; minParty: number | null },
+  account?: { sub: number; email: string },
+): Promise<{ bookingId: number; feeCents: number }> {
   if (input.share && input.hostKind) {
     throw new ApiError(400, 'A game host is for a whole table, not a shared half.');
   }
@@ -461,6 +460,10 @@ export async function createBooking(
       `Blood on the Clocktower needs at least ${CLOCKTOWER_MIN_PLAYERS} players.`,
     );
   }
+  if (input.dnd) {
+    const refusal = dndRefusal(sitting.durationMin, sitting.partySize);
+    if (refusal) throw new ApiError(400, refusal);
+  }
   const promo = await resolvePromoCode(
     input.promoCode,
     sitting.partySize,
@@ -470,19 +473,22 @@ export async function createBooking(
   if (promo?.kind === 'newcomer' && account) {
     await releaseOwnNewcomerHolds(account.email);
   }
-  const quote = await quoteBooking(
-    input.date,
-    input.timeSlot,
-    sitting.durationMin,
-    sitting.billedSeats,
-    {
-      hourly: promo?.hourly ?? null,
-      percentOff: promo?.percentOff ?? 0,
-    },
-  );
-  if (input.hostKind) {
+  // A D&D seat has its own price for the session; no code applies to it.
+  const dndSeat = input.dnd ? await dndSeatCents(input.date) : null;
+  if (input.dnd && dndSeat === null) {
+    throw new ApiError(409, 'D&D sessions are not available that day.', { reason: 'taken' });
+  }
+  const quote =
+    dndSeat !== null
+      ? { totalCents: dndSeat * sitting.partySize, codePrices: false, percentOff: 0 }
+      : await quoteBooking(input.date, input.timeSlot, sitting.durationMin, sitting.billedSeats, {
+          hourly: promo?.hourly ?? null,
+          percentOff: promo?.percentOff ?? 0,
+        });
+  const hostKind: BookedHostKind | null = input.dnd ? 'dnd' : input.hostKind ?? null;
+  if (hostKind) {
     await releaseOwnHostHolds(
-      input.hostKind,
+      hostKind,
       account?.sub ?? null,
       hashRetryToken(input.retryToken),
       { date: input.date, timeSlot: input.timeSlot, durationMin: sitting.durationMin },
@@ -491,11 +497,19 @@ export async function createBooking(
   // A private host, if asked for: the option's hourly price for this sitting,
   // for the whole group, on top of the seats. Checked here, never taken from
   // the request — availability, the 24-hour notice and the price.
-  const host = input.hostKind
-    ? await assignHost(input.hostKind, input.date, input.timeSlot, sitting.durationMin)
-    : null;
-  const hostFee = host ? hostFeeCents(host.hourlyCents, sitting.durationMin) : 0;
+  // A Dungeon Master is the one the customer chose, at their own session fee.
+  let host: { hostId: number; feeCents: number } | null = null;
+  if (input.dnd) {
+    host = await dungeonMasterFor(input.dnd.masterId, input.date, input.timeSlot, sitting.durationMin);
+  } else if (input.hostKind) {
+    const h = await assignHost(input.hostKind, input.date, input.timeSlot, sitting.durationMin);
+    host = { hostId: h.hostId, feeCents: hostFeeCents(h.hourlyCents, sitting.durationMin) };
+  }
+  const hostFee = host?.feeCents ?? 0;
   const feeCents = quote.totalCents + hostFee;
+  if (input.dnd?.expectedTotalCents !== undefined && input.dnd.expectedTotalCents !== feeCents) {
+    throw new ApiError(409, 'The price has just changed. Please check it and try again.', { reason: 'price' });
+  }
   const bookingId = await insertSitting({
     tableId: input.tableId,
     date: input.date,
@@ -520,11 +534,58 @@ export async function createBooking(
     newcomerDiscount:
       promo?.kind === 'newcomer' && (quote.codePrices || quote.percentOff > 0),
     hostId: host?.hostId ?? null,
-    hostKind: input.hostKind ?? null,
+    hostKind,
     hostFeeCents: hostFee,
     feeCents,
     totalCents: feeCents,
   }, input.share === true);
+  return { bookingId, feeCents };
+}
+
+/** A D&D session as a booking on whichever D&D table is free for it. */
+export async function dndCheckoutInput(
+  input: DndBookingInput,
+  account?: { sub: number },
+): Promise<OnlineBookingInput> {
+  const { dungeonMasterId, expectedTotalCents, ...rest } = input;
+  if (input.date < todayIso() || slotHasStarted(input.date, input.timeSlot)) {
+    throw new ApiError(400, 'That time has already passed. Please pick a later slot.');
+  }
+  return {
+    ...rest,
+    tableId: await findDndTable(input.date, input.timeSlot, input.durationMin, {
+      retryTokenHash: hashRetryToken(input.retryToken),
+      accountId: account?.sub ?? null,
+    }),
+    dnd: { masterId: dungeonMasterId, expectedTotalCents },
+  };
+}
+
+/**
+ * Guest checkout: table only. Flow (never charge without a reserved window,
+ * never strand a charge):
+ *   1. Reserve the 2h window with a 'pending_payment' row (atomic via the
+ *      exclusion constraint).
+ *   2. Charge the flat table-holding fee via the configured provider.
+ *   3. Success -> 'pending' (awaiting arrival); decline -> 'cancelled' (frees
+ *      the window) and 402.
+ */
+export async function createBooking(
+  input: OnlineBookingInput,
+  account?: { sub: number; email: string },
+): Promise<BookingView> {
+  if (input.date < todayIso()) throw new ApiError(400, 'Cannot book a date in the past.');
+  // The date check alone let any slot on today through, hours after it began.
+  // The availability list already hides these; this is the rule itself, for a
+  // page left open past the slot or a request that never saw that list.
+  // (Staff bookings may use the half hour running now: a walk-in for the 16:00
+  // slot is recorded at 16:10.)
+  if (slotHasStarted(input.date, input.timeSlot)) {
+    throw new ApiError(400, 'That time has already passed. Please pick a later slot.');
+  }
+  const table = await assertTableExists(input.tableId);
+
+  const { bookingId, feeCents } = await reserveOnline(input, table, account);
 
   const charge = await paymentProvider.charge({
     amountCents: feeCents,
@@ -633,7 +694,9 @@ function alertHost(view: BookingView) {
         text: [
           `Hi ${host.name},`,
           '',
-          view.hostKind === 'clocktower'
+          view.hostKind === 'dnd'
+            ? 'A group has booked you as their Dungeon Master.'
+            : view.hostKind === 'clocktower'
             ? 'A group has booked you as their Blood on the Clocktower host.'
             : 'A group has booked you as their game host.',
           '',
@@ -669,7 +732,7 @@ export interface CheckoutStart {
  * and we've verified it with the gateway.
  */
 export async function startBookingCheckout(
-  input: CreateBookingInput,
+  input: OnlineBookingInput,
   base: { returnUrl: string; webhookUrl: string },
   account?: { sub: number; email: string },
 ): Promise<CheckoutStart> {
@@ -700,83 +763,7 @@ export async function startBookingCheckout(
   });
   if (alreadyPaid) return { code: alreadyPaid.verificationCode, booking: alreadyPaid };
 
-  if (input.share && input.hostKind) {
-    throw new ApiError(400, 'A game host is for a whole table, not a shared half.');
-  }
-  const sitting = resolveSitting(input.timeSlot, table, input.durationMin, input.partySize, {
-    maxParty: MAX_PARTY,
-    share: input.share === true,
-  });
-  if (input.hostKind === 'clocktower' && sitting.partySize < CLOCKTOWER_MIN_PLAYERS) {
-    throw new ApiError(
-      400,
-      `Blood on the Clocktower needs at least ${CLOCKTOWER_MIN_PLAYERS} players.`,
-    );
-  }
-  const promo = await resolvePromoCode(
-    input.promoCode,
-    sitting.partySize,
-    account,
-    input.guestPhone,
-  );
-  if (promo?.kind === 'newcomer' && account) {
-    await releaseOwnNewcomerHolds(account.email);
-  }
-  const quote = await quoteBooking(
-    input.date,
-    input.timeSlot,
-    sitting.durationMin,
-    sitting.billedSeats,
-    {
-      hourly: promo?.hourly ?? null,
-      percentOff: promo?.percentOff ?? 0,
-    },
-  );
-  if (input.hostKind) {
-    await releaseOwnHostHolds(
-      input.hostKind,
-      account?.sub ?? null,
-      hashRetryToken(input.retryToken),
-      { date: input.date, timeSlot: input.timeSlot, durationMin: sitting.durationMin },
-    );
-  }
-  // A private host, if asked for: the option's hourly price for this sitting,
-  // for the whole group, on top of the seats. Checked here, never taken from
-  // the request — availability, the 24-hour notice and the price.
-  const host = input.hostKind
-    ? await assignHost(input.hostKind, input.date, input.timeSlot, sitting.durationMin)
-    : null;
-  const hostFee = host ? hostFeeCents(host.hourlyCents, sitting.durationMin) : 0;
-  const feeCents = quote.totalCents + hostFee;
-  const bookingId = await insertSitting({
-    tableId: input.tableId,
-    date: input.date,
-    timeSlot: input.timeSlot,
-    guestName: input.guestName,
-    // A newcomer code is tied to the account, so its booking is too — or the
-    // same account could use it again.
-    // The account's own email, never one typed into the request: it decides
-    // whose history the booking joins, who gets the receipt, and whether the
-    // newcomer discount has been used. A booking without an account has none.
-    guestEmail: account ? account.email : null,
-    userId: account ? account.sub : null,
-    retryTokenHash: hashRetryToken(input.retryToken),
-    guestPhone: input.guestPhone,
-    durationMin: sitting.durationMin,
-    partySize: sitting.partySize,
-    status: 'pending_payment',
-    source: 'online',
-    termsAccepted: input.acceptedTerms,
-    // Only recorded when it actually changed the price.
-    promoCode: quote.codePrices || quote.percentOff > 0 ? promo?.code : null,
-    newcomerDiscount:
-      promo?.kind === 'newcomer' && (quote.codePrices || quote.percentOff > 0),
-    hostId: host?.hostId ?? null,
-    hostKind: input.hostKind ?? null,
-    hostFeeCents: hostFee,
-    feeCents,
-    totalCents: feeCents,
-  }, input.share === true);
+  const { bookingId, feeCents } = await reserveOnline(input, table, account);
 
   const { rows } = await query<{ verification_code: string }>(
     'SELECT verification_code FROM bookings WHERE id = $1',
@@ -1070,18 +1057,19 @@ async function resolveOwnStaleHold(input: {
  * paid is kept, and the host check that follows refuses this one.
  */
 async function releaseOwnHostHolds(
-  kind: HostKind,
+  kind: BookedHostKind,
   accountId: number | null,
   retryTokenHash: string | null,
   sitting: { date: string; timeSlot: string; durationMin: number },
 ): Promise<void> {
   if (accountId === null && retryTokenHash === null) return;
   const { rows } = await query<{ id: number; payment_ref: string | null }>(
-    `SELECT id, payment_ref FROM bookings
-      WHERE status = 'pending_payment' AND source = 'online' AND host_kind = $1
-        AND (($2::int IS NOT NULL AND user_id = $2)
-             OR ($3::text IS NOT NULL AND retry_token_hash = $3))
-        AND booking_window(booking_date, time_slot, duration_min)
+    `SELECT b.id, b.payment_ref FROM bookings b
+      WHERE ((b.status = 'pending_payment' AND b.source = 'online' AND b.host_kind = $1
+              AND (($2::int IS NOT NULL AND b.user_id = $2)
+                   OR ($3::text IS NOT NULL AND b.retry_token_hash = $3)))
+             OR ($1 = 'dnd' AND ${OWN_DND_HOLD('$3', '$2')}))
+        AND booking_window(b.booking_date, b.time_slot, b.duration_min)
             && booking_window($4::date, $5, $6)`,
     [kind, accountId, retryTokenHash, sitting.date, sitting.timeSlot, sitting.durationMin],
   );
@@ -1174,13 +1162,21 @@ export async function createStaffBooking(input: StaffCreateBookingInput): Promis
 
   // A host, if the group asked for one. The fee is collected at the counter
   // with the rest, and recorded for the host's earnings.
-  let host: { hostId: number; hourlyCents: number } | null = null;
+  let host: { hostId: number; feeCents: number } | null = null;
+  const dnd = input.host?.kind === 'dnd';
   if (input.host) {
     // A host is arranged ahead; a sitting already under way is recorded as it was.
     if (enteredLate) throw new ApiError(400, 'A host can only be added to a booking that has not started.');
     if (input.share === true) throw new ApiError(400, 'A game host is for a whole table, not a shared half.');
     if (input.host.kind === 'clocktower' && sitting.partySize < CLOCKTOWER_MIN_PLAYERS) {
       throw new ApiError(400, `Blood on the Clocktower needs at least ${CLOCKTOWER_MIN_PLAYERS} players.`);
+    }
+    if (dnd) {
+      const refusal = dndRefusal(sitting.durationMin, sitting.partySize);
+      if (refusal) throw new ApiError(400, refusal);
+      if ((await dndSeatCents(input.date)) === null) {
+        throw new ApiError(409, 'D&D sessions are not available that day.');
+      }
     }
     // Checked now for a clear answer, and again under the host's lock below.
     host = await hostForStaffBooking(
@@ -1194,9 +1190,17 @@ export async function createStaffBooking(input: StaffCreateBookingInput): Promis
 
   // The café's normal price for this sitting, host included: what a customer
   // would pay online with no code. Staff may change it on the booking later.
-  const quote = await quoteBooking(input.date, input.timeSlot, sitting.durationMin, sitting.billedSeats);
-  const hostFee = host ? hostFeeCents(host.hourlyCents, sitting.durationMin) : 0;
-  const priceCents = quote.totalCents + hostFee;
+  const quote = await quoteSitting(
+    input.host?.kind ?? null,
+    input.date,
+    input.timeSlot,
+    sitting.durationMin,
+    dnd ? sitting.partySize : sitting.billedSeats,
+  );
+  const hostFee = host?.feeCents ?? 0;
+  // Off sale since the check above.
+  if (quote === null) throw new ApiError(409, 'D&D sessions are not available that day.');
+  const priceCents = quote + hostFee;
 
   const params: InsertParams = {
     tableId: input.tableId,
@@ -1275,7 +1279,7 @@ const BOOKING_SELECT = `
 interface BookingRow {
   checkin_token: string | null;
   host_fee_cents: number;
-  host_kind: HostKind | null;
+  host_kind: BookedHostKind | null;
   host_name: string | null;
   id: number;
   table_id: number;
@@ -1433,6 +1437,7 @@ interface ChangeableRow {
   status: string;
   source: string;
   host_id: number | null;
+  host_kind: BookedHostKind | null;
   total_cents: number;
   promo_code: string | null;
   first_quote_cents: number | null;
@@ -1444,7 +1449,7 @@ interface ChangeableRow {
 }
 
 const CHANGEABLE_SELECT = `SELECT id, table_id, to_char(booking_date, 'YYYY-MM-DD') AS date, time_slot,
-         duration_min, party_size, status, source, host_id, total_cents, promo_code, first_quote_cents, counter_cents, half,
+         duration_min, party_size, status, source, host_id, host_kind, total_cents, promo_code, first_quote_cents, counter_cents, half,
          entered_late, done_at
     FROM bookings WHERE id = $1`;
 
@@ -1484,9 +1489,35 @@ interface Sitting {
   billedSeats: number;
 }
 
-/** Seats charged: the party on a shared half, otherwise never below the table's minimum. */
-const seatsFor = (half: 1 | 2 | null, partySize: number, table: { capacity: number; minParty: number | null }) =>
-  half !== null ? partySize : Math.max(partySize, minSeatsFor(table.capacity, table.minParty));
+/** Seats charged: the party on a shared half, at least three at D&D, otherwise
+ *  never below the table's minimum. */
+const seatsFor = (
+  half: 1 | 2 | null,
+  partySize: number,
+  table: { capacity: number; minParty: number | null },
+  hostKind: BookedHostKind | null = null,
+) =>
+  half !== null
+    ? partySize
+    : Math.max(partySize, hostKind === 'dnd' ? DND_MIN_PLAYERS : minSeatsFor(table.capacity, table.minParty));
+
+/** A sitting's seats, without any host's fee: a D&D session at its own seat
+ *  price, anything else at the table prices. Null when D&D is off sale that day:
+ *  there is no price to work from, which is not the same as free. */
+async function quoteSitting(
+  hostKind: BookedHostKind | null,
+  date: string,
+  timeSlot: string,
+  durationMin: number,
+  seats: number,
+  options?: Parameters<typeof quoteBooking>[4],
+): Promise<number | null> {
+  if (hostKind === 'dnd') {
+    const seat = await dndSeatCents(date);
+    return seat === null ? null : seat * seats;
+  }
+  return (await quoteBooking(date, timeSlot, durationMin, seats, options)).totalCents;
+}
 
 /**
  * The booking as it would be after these changes, checked against the same rules
@@ -1574,7 +1605,7 @@ async function resolveChanges(
     durationMin,
     partySize,
     half,
-    billedSeats: seatsFor(half, partySize, table),
+    billedSeats: seatsFor(half, partySize, table, row.host_kind),
   };
 }
 
@@ -1584,7 +1615,8 @@ export interface PriceChange {
   counterCents: number;
   /** A booking staff entered: its price follows the change, and nothing was paid online. */
   staffPriced?: boolean;
-  /** Null when the booking's price code has been deleted: nothing to compare with. */
+  /** Null when the booking's price code has been deleted, or D&D has no price
+   *  that day: nothing to compare with. */
   newTotalCents: number | null;
   differenceCents: number | null;
 }
@@ -1597,13 +1629,13 @@ async function quoteOptionsFor(row: ChangeableRow) {
   };
 }
 
-/** Today's price for the booking as it stands, at its own code's prices. */
-async function quoteCurrent(row: ChangeableRow): Promise<number> {
+/** Today's price for the booking as it stands, at its own code's prices. Null
+ *  for a D&D session while D&D is off sale that day. */
+async function quoteCurrent(row: ChangeableRow): Promise<number | null> {
   const { options } = await quoteOptionsFor(row);
   const table = await assertTableExists(row.table_id, { activeOnly: false });
-  const seats = seatsFor(row.half, row.party_size, table);
-  const quote = await quoteBooking(row.date, row.time_slot, row.duration_min, seats, options);
-  return quote.totalCents;
+  const seats = seatsFor(row.half, row.party_size, table, row.host_kind);
+  return quoteSitting(row.host_kind, row.date, row.time_slot, row.duration_min, seats, options);
 }
 
 /**
@@ -1621,10 +1653,13 @@ export async function quoteMove(
   if (!row) throw new ApiError(404, 'No booking matches.');
   const { options } = await quoteOptionsFor(row);
   const table = await assertTableExists(row.table_id, { activeOnly: false });
-  const seats = seatsFor(row.half, row.party_size, table);
-  const before = await quoteBooking(row.date, row.time_slot, row.duration_min, seats, options);
-  const after = await quoteBooking(date, slot, row.duration_min, seats, options);
-  return { before: before.totalCents, after: after.totalCents };
+  const seats = seatsFor(row.half, row.party_size, table, row.host_kind);
+  const before = await quoteSitting(row.host_kind, row.date, row.time_slot, row.duration_min, seats, options);
+  const after = await quoteSitting(row.host_kind, date, slot, row.duration_min, seats, options);
+  if (before === null || after === null) {
+    throw new ApiError(409, 'This booking cannot be moved online. Please contact the café.');
+  }
+  return { before, after };
 }
 
 /**
@@ -1646,7 +1681,9 @@ async function priceChangeFor(
   // there is nothing to collect or hand back.
   if (row.date < todayIso() || row.status === 'order_complete') return null;
   const { codeMissing, options } = await quoteOptionsFor(row);
-  if (codeMissing) {
+  const base = codeMissing ? null : firstQuoteCents ?? (await quoteCurrent(row));
+  const now = await quoteSitting(row.host_kind, row.date, after.timeSlot, after.durationMin, after.billedSeats, options);
+  if (base === null || now === null) {
     return {
       paidCents: row.total_cents,
       counterCents: row.counter_cents,
@@ -1654,9 +1691,7 @@ async function priceChangeFor(
       differenceCents: null,
     };
   }
-  const base = firstQuoteCents ?? (await quoteCurrent(row));
-  const now = await quoteBooking(row.date, after.timeSlot, after.durationMin, after.billedSeats, options);
-  const differenceCents = now.totalCents - base;
+  const differenceCents = now - base;
   return {
     paidCents: row.total_cents,
     counterCents: row.counter_cents,
@@ -1674,8 +1709,16 @@ async function priceChangeFor(
 async function staffPriceChange(row: ChangeableRow, after: Sitting): Promise<PriceChange | null> {
   if (row.total_cents <= 0) return null;
   const base = await quoteCurrent(row);
-  const now = await quoteBooking(row.date, after.timeSlot, after.durationMin, after.billedSeats);
-  const differenceCents = now.totalCents - base;
+  const now = await quoteSitting(row.host_kind, row.date, after.timeSlot, after.durationMin, after.billedSeats);
+  // No D&D price that day: a change of table costs nothing, but more or fewer
+  // players cannot be priced.
+  if ((base === null || now === null) && after.partySize !== row.party_size) {
+    throw new ApiError(
+      409,
+      'D&D has no seat price for that day, so the new price cannot be worked out. Set it under Pricing first.',
+    );
+  }
+  const differenceCents = base === null || now === null ? 0 : now - base;
   return {
     staffPriced: true,
     paidCents: 0,
@@ -1694,7 +1737,7 @@ async function staffPriceChange(row: ChangeableRow, after: Sitting): Promise<Pri
 export async function priceDecemberStaffBookings(): Promise<number> {
   const { rows } = await query<ChangeableRow & { host_fee_cents: number }>(
     `SELECT id, table_id, to_char(booking_date, 'YYYY-MM-DD') AS date, time_slot, duration_min,
-            party_size, status, source, host_id, total_cents, promo_code, first_quote_cents,
+            party_size, status, source, host_id, host_kind, total_cents, promo_code, first_quote_cents,
             counter_cents, half, entered_late, done_at, host_fee_cents
        FROM bookings
       WHERE source = 'staff_manual' AND total_cents = 0 AND price_edited_at IS NULL
@@ -1704,7 +1747,9 @@ export async function priceDecemberStaffBookings(): Promise<number> {
   let priced = 0;
   for (const row of rows) {
     try {
-      const price = (await quoteCurrent(row)) + row.host_fee_cents;
+      const seats = await quoteCurrent(row);
+      if (seats === null) continue;
+      const price = seats + row.host_fee_cents;
       // Priced as it was read: a change saved meanwhile leaves it for the next start.
       const { rowCount } = await query(
         `UPDATE bookings SET total_cents = $2, table_fee_cents = $2
